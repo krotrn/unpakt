@@ -3,6 +3,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -447,6 +448,23 @@ fn update_refusal(
 
 fn join_tags(tags: &std::collections::BTreeSet<&'static str>) -> String {
     tags.iter().copied().collect::<Vec<_>>().join(",")
+}
+
+/// Why the installed `program` cannot run, or `None` when nothing is wrong
+/// with the file itself.
+fn program_problem(program: &Path) -> Option<&'static str> {
+    let Ok(meta) = std::fs::metadata(program) else {
+        return Some("is missing");
+    };
+    if !meta.is_file() {
+        Some("is not a file")
+    } else if meta.len() == 0 {
+        Some("is empty")
+    } else if meta.permissions().mode() & 0o111 == 0 {
+        Some("is not executable")
+    } else {
+        None
+    }
 }
 
 /// The paths of `files` as a list for a message; `None` when there are none.
@@ -1742,8 +1760,11 @@ impl Engine {
                 detail: format!("{} does not resolve", current.display()),
             };
         }
-        let files = match self.manifest.files(&app.id) {
-            Ok(files) => files,
+        let recorded = self
+            .current_version(app)
+            .and_then(|version| Ok((version, self.manifest.files(&app.id)?)));
+        let (version, files) = match recorded {
+            Ok(recorded) => recorded,
             Err(e) => {
                 return Check {
                     name,
@@ -1752,10 +1773,20 @@ impl Engine {
                 };
             }
         };
+        let mut problems = Vec::new();
+        let program = current.join(&version.entry);
+        if let Some(problem) = program_problem(&program) {
+            problems.push(format!(
+                "the program {} {problem}; remove the app with `unpakt remove {}` and add it again, \
+                 or use `unpakt rollback {}` if an older version is installed",
+                program.display(),
+                app.id,
+                app.id
+            ));
+        }
         let missing = files
             .iter()
             .filter(|f| std::fs::symlink_metadata(&f.path).is_err());
-        let mut problems = Vec::new();
         if let Some(paths) = join_paths(missing) {
             problems.push(format!("missing: {paths}"));
         }

@@ -72,6 +72,8 @@ All notable changes to this project are documented here. The format follows
 - `add`, `inspect` and the app warn when a new command would run instead of one
   your system has. A package can no longer take `sudo`, `ssh`, `passwd` and
   similar commands by itself; pass `--command` or `--force` to allow it.
+- `unpakt doctor` reports an app whose program is missing, empty or not
+  executable, for example after a power cut, instead of calling it intact.
 
 ### Security
 

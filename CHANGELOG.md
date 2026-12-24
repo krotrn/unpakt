@@ -55,6 +55,9 @@ All notable changes to this project are documented here. The format follows
   `rollback` finish their work when nothing reads their output any more. Output
   that cannot be written for another reason, such as a full disk, is reported
   with exit status 1 after the work is done.
+- The desktop app checks for updates again after a rollback, so "Update
+  available" appears without a restart, and it no longer shows an old update for
+  an app that was just updated.
 
 ### Security
 

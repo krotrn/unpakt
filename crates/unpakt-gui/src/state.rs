@@ -196,6 +196,8 @@ impl Busy {
 pub struct Model {
     pub busy: Busy,
     pub close_requested: bool,
+    /// The updates found by the last check that still apply.
+    pub updates: Vec<UpdateInfo>,
     /// Cancels the running operation.
     cancel: Option<Cancel>,
     /// A change succeeded and its fresh list has not arrived yet.
@@ -290,6 +292,32 @@ impl Model {
         self.idle().then_some(Cmd::List)
     }
 
+    pub fn has_update(&self, id: &str) -> bool {
+        self.updates.iter().any(|u| u.id == id)
+    }
+
+    /// The update check that `e` calls for. Another version is in use after an
+    /// update or a rollback, so what was known about updates is out of date;
+    /// removing an app or finding it up to date tells nothing new.
+    pub fn check_after(&self, e: &Event) -> Option<Cmd> {
+        let switched = matches!(
+            e,
+            Event::Updated { label: Some(_), .. } | Event::RolledBack { .. }
+        );
+        (switched && !self.close_requested).then_some(Cmd::CheckUpdates)
+    }
+
+    /// Keeps the known updates in step with `e`.
+    fn track_updates(&mut self, e: &Event) {
+        match e {
+            Event::Updates { available, .. } => self.updates = available.clone(),
+            Event::Updated { id, .. } | Event::RolledBack { id, .. } | Event::Removed { id } => {
+                self.updates.retain(|u| u.id != *id);
+            }
+            _ => {}
+        }
+    }
+
     fn idle(&self) -> bool {
         self.busy == Busy::Idle
     }
@@ -306,6 +334,7 @@ impl Model {
 
     /// Applies one worker event to the state and says what the view must do.
     pub fn on_event(&mut self, e: &Event) -> Effect {
+        self.track_updates(e);
         if let Event::Progress(progress) = e {
             if let Busy::Working {
                 op,
@@ -965,6 +994,93 @@ mod tests {
                 },
             ]
         );
+    }
+
+    fn updated(id: &str, label: Option<&str>) -> Event {
+        Event::Updated {
+            id: id.into(),
+            label: label.map(String::from),
+        }
+    }
+
+    fn rolled_back(id: &str) -> Event {
+        Event::RolledBack {
+            id: id.into(),
+            label: "1.0".into(),
+        }
+    }
+
+    #[test]
+    fn a_new_version_in_use_calls_for_a_check() {
+        let m = Model::default();
+        let checks = |e: Event| matches!(m.check_after(&e), Some(Cmd::CheckUpdates));
+        assert!(checks(updated("a", Some("2.0"))));
+        assert!(checks(rolled_back("a")));
+
+        assert!(!checks(updated("a", None)));
+        assert!(!checks(Event::Removed { id: "a".into() }));
+        assert!(!checks(Event::Apps(vec![])));
+        assert!(!checks(Event::Updates {
+            available: vec![],
+            failed: 1,
+        }));
+        assert!(!checks(Event::Failed {
+            op: Op::Rollback,
+            error: Error::NotFound("x".into()),
+        }));
+    }
+
+    #[test]
+    fn a_closing_window_checks_nothing() {
+        let mut m = Model::default();
+        m.start(Op::Rollback);
+        assert!(!m.request_close());
+        assert!(m.check_after(&rolled_back("a")).is_none());
+    }
+
+    #[test]
+    fn a_change_drops_what_was_known_about_that_app_only() {
+        let update = |id: &str| UpdateInfo {
+            id: id.into(),
+            current: "1.0".into(),
+            latest: "2.0".into(),
+        };
+        for (op, change) in [
+            (Op::Update, updated("a", Some("2.0"))),
+            (Op::Update, updated("a", None)),
+            (Op::Rollback, rolled_back("a")),
+            (Op::Remove, Event::Removed { id: "a".into() }),
+        ] {
+            let mut m = Model::default();
+            m.start(op);
+            // The check from startup may still report while the change runs.
+            m.on_event(&Event::Updates {
+                available: vec![update("a"), update("b")],
+                failed: 0,
+            });
+            assert!(m.has_update("a"));
+            m.on_event(&change);
+            assert_eq!(m.updates, [update("b")], "{change:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_change_keeps_the_known_updates() {
+        let mut m = Model::default();
+        m.on_event(&Event::Updates {
+            available: vec![UpdateInfo {
+                id: "a".into(),
+                current: "1.0".into(),
+                latest: "2.0".into(),
+            }],
+            failed: 0,
+        });
+        m.start(Op::Update);
+        m.on_event(&Event::Failed {
+            op: Op::Update,
+            error: Error::Http("x".into()),
+        });
+        assert!(m.has_update("a"));
     }
 
     #[test]

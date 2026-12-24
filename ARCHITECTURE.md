@@ -198,8 +198,10 @@ sends `Cmd` values (`Inspect`, `Install`, `Update`, `Rollback`, `Remove`, `List`
 `Cancel`; the Cancel button sets it and the engine unwinds. After every
 successful mutation the worker sends a fresh app list. The model in `state.rs`
 is plain data (busy state, review rows, app rows) that is tested without GTK;
-`app.rs`, `apps.rs` and `review.rs` build the widgets. The app lists apps and
-checks for updates at startup and when the window is focused.
+`app.rs`, `apps.rs` and `review.rs` build the widgets. The app lists apps at
+startup and when the window is focused, and checks for updates at startup and
+after an update or a rollback. Until that check answers, the changed app shows
+no update.
 
 ## CLI behaviour worth knowing
 

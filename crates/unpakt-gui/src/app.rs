@@ -8,7 +8,7 @@ use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk::{self, gdk, gio, glib};
 use relm4::{Component, ComponentParts, ComponentSender, SimpleComponent, WorkerController};
-use unpakt_core::engine::{InstallPlan, UpdateInfo};
+use unpakt_core::engine::InstallPlan;
 use unpakt_core::manifest::AppRecord;
 
 use crate::apps::{self, BusyArea, Detail};
@@ -53,9 +53,8 @@ pub struct App {
     plan: Option<Box<InstallPlan>>,
     /// Set once the window may close without asking the model again.
     may_close: Rc<Cell<bool>>,
-    /// The installed apps and known updates behind the list.
+    /// The installed apps behind the list.
     apps: Vec<AppRecord>,
-    updates: Vec<UpdateInfo>,
     /// The app of the last update started, for accepting its risks.
     last_update: Option<String>,
     /// The detail page on top of the list, if one is open.
@@ -200,7 +199,6 @@ impl SimpleComponent for App {
             plan: None,
             may_close,
             apps: Vec::new(),
-            updates: Vec::new(),
             last_update: None,
             detail: None,
             ui: Ui {
@@ -400,7 +398,7 @@ impl App {
             return;
         }
         if let Some(app) = self.apps.iter().find(|a| a.id == id) {
-            let detail = Detail::new(app, self.has_update(id), sender);
+            let detail = Detail::new(app, self.model.has_update(id), sender);
             self.ui.nav.push(&detail.page);
             detail.set_idle(self.model.busy == Busy::Idle);
             detail
@@ -410,20 +408,16 @@ impl App {
         }
     }
 
-    fn has_update(&self, id: &str) -> bool {
-        self.updates.iter().any(|u| u.id == id)
-    }
-
     /// Redraws the list and the open detail page from the current data.
     fn render_apps(&mut self, sender: &ComponentSender<Self>) {
         while let Some(child) = self.ui.list_slot.first_child() {
             self.ui.list_slot.remove(&child);
         }
-        let rows = app_rows(&self.apps, &self.updates);
+        let rows = app_rows(&self.apps, &self.model.updates);
         self.ui.list_slot.append(&apps::list(&rows, sender));
         if let Some(detail) = &self.detail {
             match self.apps.iter().find(|a| a.id == detail.id) {
-                Some(app) => detail.refresh(app, self.has_update(&detail.id)),
+                Some(app) => detail.refresh(app, self.model.has_update(&detail.id)),
                 None => {
                     self.ui.nav.pop();
                 }
@@ -440,23 +434,22 @@ impl App {
             self.plan = Some(plan.clone());
         }
         let effect = self.model.on_event(&event);
+        if let Some(cmd) = self.model.check_after(&event) {
+            self.worker.emit(cmd);
+        }
         match &event {
             Event::Apps(apps) => {
                 self.apps = apps.clone();
                 self.render_apps(sender);
             }
-            Event::Updates { available, failed } => {
-                self.updates = available.clone();
+            Event::Updates { failed, .. } => {
                 self.render_apps(sender);
                 if *failed > 0 {
                     self.toast(&format!("Could not check {failed} app(s) for updates"));
                 }
             }
             Event::Updated { id, label } => match label {
-                Some(label) => {
-                    self.toast(&format!("Updated {id} to {label}"));
-                    self.worker.emit(Cmd::CheckUpdates);
-                }
+                Some(label) => self.toast(&format!("Updated {id} to {label}")),
                 None => self.toast(&format!("{id} is up to date")),
             },
             Event::RolledBack { id, label } => {

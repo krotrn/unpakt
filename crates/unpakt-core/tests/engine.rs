@@ -1124,3 +1124,72 @@ fn pax_sparse_files_are_refused_not_installed_garbled() {
         "{err:?}"
     );
 }
+
+fn check_of(engine: &Engine, id: &str) -> unpakt_core::engine::Check {
+    let name = format!("app:{id}");
+    engine
+        .doctor()
+        .into_iter()
+        .find(|c| c.name == name)
+        .unwrap()
+}
+
+fn install_tool(engine: &mut Engine, src: &Path) -> String {
+    let tarball = tool_tarball(src);
+    let plan = engine
+        .inspect(tarball.to_str().unwrap(), AddOpts::default())
+        .unwrap();
+    engine.install(plan).unwrap().id
+}
+
+#[test]
+fn remove_leaves_files_the_user_put_in_place_of_ours() {
+    type Replace = fn(&Path);
+    let script: Replace = |p| std::fs::write(p, "#!/bin/sh\necho mine\n").unwrap();
+    let link: Replace = |p| std::os::unix::fs::symlink("/usr/bin/true", p).unwrap();
+    let dir: Replace = |p| {
+        std::fs::create_dir(p).unwrap();
+        std::fs::write(p.join("keep"), "precious").unwrap();
+    };
+    let launcher: Replace = |p| {
+        std::fs::write(
+            p,
+            "[Desktop Entry]\nType=Application\nName=Mine\nExec=mine\n",
+        )
+        .unwrap()
+    };
+    let bin = ".local/bin/unpakt-fixture-tool";
+    let desktop = ".local/share/applications/unpakt-unpakt-fixture-tool.desktop";
+    for (path, replace) in [
+        (bin, script),
+        (bin, link),
+        (bin, dir),
+        (desktop, launcher),
+        (desktop, dir),
+    ] {
+        let src = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let mut engine = engine(root.path());
+        let mut expected = tree_snapshot(root.path());
+        let id = install_tool(&mut engine, src.path());
+
+        let path = root.path().join(path);
+        std::fs::remove_file(&path).unwrap();
+        replace(&path);
+        let check = check_of(&engine, &id);
+        assert!(!check.ok);
+        assert!(
+            check.detail.contains(&path.display().to_string()) && check.detail.contains("replaced"),
+            "{}",
+            check.detail
+        );
+
+        let mine = tree_snapshot(root.path())
+            .into_iter()
+            .filter(|(p, _)| root.path().join(p).starts_with(&path));
+        expected.extend(mine);
+        engine.remove(&id).unwrap();
+        assert!(engine.list().unwrap().is_empty());
+        assert_eq!(tree_snapshot(root.path()), expected);
+    }
+}

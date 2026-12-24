@@ -178,6 +178,95 @@ fn wrapper(exec: &Path, extract_and_run: bool) -> String {
     format!("#!/bin/sh\nexec {env}'{quoted}' \"$@\"\n")
 }
 
+/// The program that a [`wrapper`] written by any version of unpakt runs.
+/// `None` for every other script, including an edited wrapper.
+fn wrapped_program(script: &str) -> Option<PathBuf> {
+    let from = script.find('\'')? + 1;
+    let to = script.rfind('\'').filter(|to| *to >= from)?;
+    let program = PathBuf::from(script[from..to].replace("'\\''", "'"));
+    [false, true]
+        .iter()
+        .any(|extract_and_run| wrapper(&program, *extract_and_run) == script)
+        .then_some(program)
+}
+
+/// The contents of `p` when it is a regular file small enough to be a
+/// launcher or a wrapper.
+fn read_small_text(p: &Path) -> Option<String> {
+    const MAX_BYTES: u64 = 1024 * 1024;
+    let meta = fs::symlink_metadata(p).ok()?;
+    if !meta.is_file() || meta.len() > MAX_BYTES {
+        return None;
+    }
+    fs::read_to_string(p).ok()
+}
+
+/// Whether something that unpakt did not make for the app `id` now is where
+/// `f` was. A missing file is not replaced.
+///
+/// Ours are a command that links to or wraps a program below `apps/<id>`, a
+/// launcher with the app's `X-Unpakt-Id`, and any icon file, since icons are
+/// told apart by their name alone.
+pub fn is_replaced(layout: &Layout, id: &str, f: &FileRecord) -> bool {
+    let Ok(meta) = fs::symlink_metadata(&f.path) else {
+        return false;
+    };
+    let ours = match f.kind {
+        FileKind::Bin => {
+            let program = if meta.is_symlink() {
+                fs::read_link(&f.path).ok()
+            } else {
+                read_small_text(&f.path).and_then(|text| wrapped_program(&text))
+            };
+            let app_dir = layout.apps.join(id);
+            program.is_some_and(|p| p.ancestors().any(|dir| same_dir(dir, &app_dir)))
+        }
+        FileKind::Desktop => read_small_text(&f.path)
+            .and_then(|text| DesktopEntry::parse(&text).ok())
+            .is_some_and(|entry| entry.get("X-Unpakt-Id") == Some(id)),
+        FileKind::Icon => !meta.is_dir(),
+    };
+    !ours
+}
+
+/// The recorded files of the app `id` that are not unpakt's any more.
+pub fn replaced_files<'a>(
+    layout: &Layout,
+    id: &str,
+    files: &'a [FileRecord],
+) -> impl Iterator<Item = &'a FileRecord> {
+    files.iter().filter(move |f| is_replaced(layout, id, f))
+}
+
+fn left_alone(p: &Path) -> String {
+    format!(
+        "{} was replaced by something unpakt did not make; it is left alone",
+        p.display()
+    )
+}
+
+/// Puts the app's command at `path`.
+fn write_command(layout: &Layout, req: &IntegrateReq, path: &Path, txn: &mut Txn) -> Result<()> {
+    txn.create_dir_all(&layout.bin)?;
+    claim(path, req, txn)?;
+    let is_symlink = fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink());
+    // A script needs a wrapper to run, and so does an AppImage without
+    // FUSE, which must be told to extract itself.
+    if req.kind == ExecKind::Script || req.no_fuse_appimage {
+        if is_symlink {
+            txn.remove_file(path)?;
+        }
+        let body = wrapper(req.exec, req.no_fuse_appimage);
+        txn.write(path, body.as_bytes(), 0o755)
+    } else {
+        // An owned wrapper cannot be swapped in place.
+        if exists(path) && !is_symlink {
+            txn.remove_file(path)?;
+        }
+        txn.symlink_swap(req.exec, path)
+    }
+}
+
 pub fn integrate(layout: &Layout, req: &IntegrateReq, txn: &mut Txn) -> Result<Integration> {
     let mut warnings = Vec::new();
     let mut files = Vec::new();
@@ -213,11 +302,16 @@ pub fn integrate(layout: &Layout, req: &IntegrateReq, txn: &mut Txn) -> Result<I
             by: dir.join(command),
         });
     }
+    let replaced: Vec<&Path> = replaced_files(layout, req.id, req.owned)
+        .map(|f| f.path.as_path())
+        .collect();
+    warnings.extend(replaced.iter().map(|p| left_alone(p)));
+    let is_replaced = |p: &Path| replaced.contains(&p);
     let mut targets = vec![bin_path.as_deref(), icon_path.as_deref()];
     if req.want_desktop {
         targets.push(Some(&desktop_path));
     }
-    for p in targets.into_iter().flatten() {
+    for p in targets.into_iter().flatten().filter(|p| !is_replaced(p)) {
         refuse_unless_file_or_link(p)?;
         if !req.force && exists(p) && !is_owned(req.owned, p) {
             return Err(Error::Conflict(format!(
@@ -228,10 +322,12 @@ pub fn integrate(layout: &Layout, req: &IntegrateReq, txn: &mut Txn) -> Result<I
     }
 
     if req.want_desktop {
-        txn.create_dir_all(&layout.applications)?;
-        claim(&desktop_path, req, txn)?;
-        let entry = build_desktop(layout, req, icon_path.is_some(), &mut warnings);
-        txn.write(&desktop_path, entry.render().as_bytes(), 0o644)?;
+        if !is_replaced(&desktop_path) {
+            txn.create_dir_all(&layout.applications)?;
+            claim(&desktop_path, req, txn)?;
+            let entry = build_desktop(layout, req, icon_path.is_some(), &mut warnings);
+            txn.write(&desktop_path, entry.render().as_bytes(), 0o644)?;
+        }
         files.push(FileRecord {
             path: desktop_path,
             kind: FileKind::Desktop,
@@ -239,11 +335,13 @@ pub fn integrate(layout: &Layout, req: &IntegrateReq, txn: &mut Txn) -> Result<I
     }
 
     if let (Some(path), Some(icon)) = (icon_path, req.icon) {
-        if let Some(parent) = path.parent() {
-            txn.create_dir_all(parent)?;
+        if !is_replaced(&path) {
+            if let Some(parent) = path.parent() {
+                txn.create_dir_all(parent)?;
+            }
+            claim(&path, req, txn)?;
+            txn.write(&path, &icon.data, 0o644)?;
         }
-        claim(&path, req, txn)?;
-        txn.write(&path, &icon.data, 0o644)?;
         files.push(FileRecord {
             path,
             kind: FileKind::Icon,
@@ -251,22 +349,8 @@ pub fn integrate(layout: &Layout, req: &IntegrateReq, txn: &mut Txn) -> Result<I
     }
 
     if let Some(path) = bin_path {
-        txn.create_dir_all(&layout.bin)?;
-        claim(&path, req, txn)?;
-        // A script needs a wrapper to run, and so does an AppImage without
-        // FUSE, which must be told to extract itself.
-        if req.kind == ExecKind::Script || req.no_fuse_appimage {
-            if exists(&path) && fs::symlink_metadata(&path).is_ok_and(|m| m.is_symlink()) {
-                txn.remove_file(&path)?;
-            }
-            let body = wrapper(req.exec, req.no_fuse_appimage);
-            txn.write(&path, body.as_bytes(), 0o755)?;
-        } else {
-            // An owned wrapper cannot be swapped in place.
-            if exists(&path) && !fs::symlink_metadata(&path).is_ok_and(|m| m.is_symlink()) {
-                txn.remove_file(&path)?;
-            }
-            txn.symlink_swap(req.exec, &path)?;
+        if !is_replaced(&path) {
+            write_command(layout, req, &path, txn)?;
         }
         files.push(FileRecord {
             path,
@@ -279,18 +363,13 @@ pub fn integrate(layout: &Layout, req: &IntegrateReq, txn: &mut Txn) -> Result<I
     }
 
     // Files an earlier version created that this one does not.
-    for stale in req
+    let stale: Vec<FileRecord> = req
         .owned
         .iter()
-        .filter(|o| !files.iter().any(|f| f.path == o.path))
-    {
-        if exists(&stale.path) {
-            txn.remove_file(&stale.path)?;
-        }
-        if stale.kind == FileKind::Icon {
-            prune_icon_dirs(&stale.path, txn)?;
-        }
-    }
+        .filter(|o| !files.iter().any(|f| f.path == o.path) && !is_replaced(&o.path))
+        .cloned()
+        .collect();
+    disintegrate(&stale, txn)?;
 
     Ok(Integration { files, warnings })
 }
@@ -321,7 +400,23 @@ fn prune_icon_dirs(icon: &Path, txn: &mut Txn) -> Result<()> {
     Ok(())
 }
 
-/// Removes the recorded files; files that are already gone are skipped.
+/// Removes the recorded files of the app `id`; those already gone are skipped,
+/// and those that are not unpakt's any more are left. Returns warnings.
+pub fn remove_integration(
+    layout: &Layout,
+    id: &str,
+    files: &[FileRecord],
+    txn: &mut Txn,
+) -> Result<Vec<String>> {
+    let (replaced, ours): (Vec<FileRecord>, Vec<FileRecord>) = files
+        .iter()
+        .cloned()
+        .partition(|f| is_replaced(layout, id, f));
+    disintegrate(&ours, txn)?;
+    Ok(replaced.iter().map(|f| left_alone(&f.path)).collect())
+}
+
+/// Removes the given files; files that are already gone are skipped.
 pub fn disintegrate(files: &[FileRecord], txn: &mut Txn) -> Result<()> {
     for f in files {
         if exists(&f.path) {

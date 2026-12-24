@@ -21,7 +21,7 @@ use crate::format::detect;
 use crate::format::package::resolve_in_payload;
 use crate::host::{Host, native_download_hint, native_install_hint};
 use crate::http::Http;
-use crate::integrate::{IntegrateReq, disintegrate, integrate};
+use crate::integrate::{IntegrateReq, integrate, remove_integration, replaced_files};
 use crate::journal::{Expect, Intent};
 use crate::lock::{self, WriteLock};
 use crate::manifest::{AppRecord, FileKind, FileRecord, Manifest, VersionRecord};
@@ -431,6 +431,12 @@ fn update_refusal(
 
 fn join_tags(tags: &std::collections::BTreeSet<&'static str>) -> String {
     tags.iter().copied().collect::<Vec<_>>().join(",")
+}
+
+/// The paths of `files` as a list for a message; `None` when there are none.
+fn join_paths<'a>(files: impl Iterator<Item = &'a FileRecord>) -> Option<String> {
+    let paths: Vec<String> = files.map(|f| f.path.display().to_string()).collect();
+    (!paths.is_empty()).then(|| paths.join(", "))
 }
 
 fn sha256_prefix(path: &Path, cancel: &Cancel) -> Result<String> {
@@ -1487,6 +1493,9 @@ impl Engine {
             },
             &mut txn,
         )?;
+        for warning in &integration.warnings {
+            tracing::warn!("{id}: {warning}");
+        }
         self.finish(txn, |manifest| {
             manifest.set_current(id, &target.label, &integration.files)
         })
@@ -1514,7 +1523,9 @@ impl Engine {
         }
         self.emit(Progress::Installing);
         let mut txn = self.journaled(id, Expect::Absent)?;
-        disintegrate(&files, &mut txn)?;
+        for warning in remove_integration(&self.layout, id, &files, &mut txn)? {
+            tracing::warn!("{id}: {warning}");
+        }
         let dir = self.layout.apps.join(id);
         if std::fs::symlink_metadata(&dir).is_ok() {
             txn.remove_dir_all(&dir)?;
@@ -1658,31 +1669,35 @@ impl Engine {
                 detail: format!("{} does not resolve", current.display()),
             };
         }
-        match self.manifest.files(&app.id) {
-            Ok(files) => {
-                let missing: Vec<String> = files
-                    .iter()
-                    .filter(|f| std::fs::symlink_metadata(&f.path).is_err())
-                    .map(|f| f.path.display().to_string())
-                    .collect();
-                if missing.is_empty() {
-                    Check {
-                        name,
-                        ok: true,
-                        detail: format!("version {} is intact", app.current),
-                    }
-                } else {
-                    Check {
-                        name,
-                        ok: false,
-                        detail: format!("missing: {}", missing.join(", ")),
-                    }
-                }
+        let files = match self.manifest.files(&app.id) {
+            Ok(files) => files,
+            Err(e) => {
+                return Check {
+                    name,
+                    ok: false,
+                    detail: e.to_string(),
+                };
             }
-            Err(e) => Check {
-                name,
-                ok: false,
-                detail: e.to_string(),
+        };
+        let missing = files
+            .iter()
+            .filter(|f| std::fs::symlink_metadata(&f.path).is_err());
+        let mut problems = Vec::new();
+        if let Some(paths) = join_paths(missing) {
+            problems.push(format!("missing: {paths}"));
+        }
+        if let Some(paths) = join_paths(replaced_files(&self.layout, &app.id, &files)) {
+            problems.push(format!(
+                "replaced by something unpakt did not make, which it leaves alone: {paths}"
+            ));
+        }
+        Check {
+            name,
+            ok: problems.is_empty(),
+            detail: if problems.is_empty() {
+                format!("version {} is intact", app.current)
+            } else {
+                problems.join("; ")
             },
         }
     }

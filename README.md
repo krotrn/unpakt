@@ -248,6 +248,10 @@ skip the question (needed when there is no terminal). Useful options:
 [Compatibility check](#compatibility-check)) and `--force` (replace files unpakt does not
 own).
 
+If you later put your own file in place of a command or launcher entry that
+unpakt made, `update`, `rollback` and `remove` leave it alone and say so, and
+`unpakt doctor` reports it.
+
 Look first, change nothing:
 
 ```sh

@@ -63,6 +63,9 @@ All notable changes to this project are documented here. The format follows
 - Launcher entries keep the arguments and environment variables an app is meant
   to start with, such as `--profile default` or `env GDK_BACKEND=x11`. Actions
   such as New Window no longer pass the original program's path to the app.
+- `remove`, `update` and `rollback` no longer delete or overwrite a command or
+  launcher entry that you replaced with your own file; they leave it, say so and
+  carry on, also when a folder is in its place. `unpakt doctor` reports it.
 
 ### Security
 

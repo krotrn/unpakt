@@ -1218,3 +1218,43 @@ mod package_updates {
         assert_eq!(engine.get(&id).unwrap().0.current, "1.0.0");
     }
 }
+
+#[test]
+fn update_and_rollback_leave_a_command_the_user_replaced() {
+    let forge = MockForge::start();
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = engine(root.path(), &forge);
+    let layout = engine.layout().clone();
+    publish(&forge, src.path(), "1.0.0");
+    let id = install_latest(&mut engine);
+    let command = layout.bin.join(&id);
+    let mine = "#!/bin/sh\necho mine\n";
+    std::fs::remove_file(&command).unwrap();
+    std::fs::write(&command, mine).unwrap();
+
+    publish(&forge, src.path(), "2.0.0");
+    assert_eq!(engine.update(&id).unwrap(), Some("2.0.0".into()));
+    assert_eq!(std::fs::read_to_string(&command).unwrap(), mine);
+    assert_eq!(engine.rollback(&id).unwrap(), "1.0.0");
+    assert_eq!(std::fs::read_to_string(&command).unwrap(), mine);
+    assert_eq!(
+        engine.get(&id).unwrap().0.command.as_deref(),
+        Some(id.as_str())
+    );
+
+    // A directory in its place does not stop an update either.
+    std::fs::remove_file(&command).unwrap();
+    std::fs::create_dir(&command).unwrap();
+    assert_eq!(engine.update(&id).unwrap(), Some("2.0.0".into()));
+    assert!(command.is_dir());
+
+    // Once the user's own is gone, the app's command comes back.
+    std::fs::remove_dir(&command).unwrap();
+    engine.rollback(&id).unwrap();
+    assert!(
+        std::fs::read_link(&command)
+            .unwrap()
+            .starts_with(layout.apps.join(&id))
+    );
+}

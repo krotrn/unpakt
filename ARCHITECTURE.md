@@ -167,6 +167,13 @@ FUSE 2 is missing (`APPIMAGE_EXTRACT_AND_RUN=1`). Before touching anything it
 refuses when a path exists and is not owned by the app (`--force` overrides),
 and when another program earlier on `PATH` would shadow the command.
 
+A recorded file is only replaced or removed while it is still unpakt's
+(`is_replaced`): a command that links to or wraps a program under `apps/<id>`, a
+launcher with the app's `X-Unpakt-Id`, an icon by its name. Anything else is the
+user's own: update, rollback and remove warn, leave it and carry on, and `doctor`
+reports it. The record stays, so the app's file comes back with the next update or
+rollback once the user's is gone.
+
 `launch.rs` rewrites the `Exec` of the main entry and of every action by the same
 rule. Variables set by a leading `env` and all arguments are kept when the
 program it names is the app itself: a file under `apps/<id>`, `AppRun`, a program

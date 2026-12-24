@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use unpakt_core::Error;
 use unpakt_core::Layout;
 use unpakt_core::Txn;
-use unpakt_core::integrate::{IntegrateReq, disintegrate, find_shadow, integrate};
+use unpakt_core::integrate::{IntegrateReq, disintegrate, find_shadow, integrate, is_replaced};
 use unpakt_core::manifest::{FileKind, FileRecord};
 use unpakt_core::model::{ExecKind, Icon};
 
@@ -774,4 +774,52 @@ fn rewriting_our_own_launcher_again_changes_nothing() {
         assert_eq!(action, want);
         value = main;
     }
+}
+
+#[test]
+fn every_file_unpakt_makes_is_recognised_as_its_own() {
+    let (_dir, layout, _) = setup();
+    let pv = OsString::from(&layout.bin);
+    let exec = layout.apps.join("x/current/it's an app");
+    let icon = png(48);
+    for (kind, no_fuse) in [
+        (ExecKind::Elf, false),
+        (ExecKind::Elf, true),
+        (ExecKind::Script, false),
+    ] {
+        let mut r = req(&exec, &pv);
+        r.kind = kind;
+        r.no_fuse_appimage = no_fuse;
+        r.icon = Some(&icon);
+        let mut txn = Txn::new();
+        let out = integrate(&layout, &r, &mut txn).unwrap();
+        txn.commit();
+        assert_eq!(out.files.len(), 3);
+        for f in &out.files {
+            assert!(!is_replaced(&layout, "x", f), "{f:?}");
+        }
+        let command = out.files.iter().find(|f| f.kind == FileKind::Bin).unwrap();
+        // The same file is not another app's, not even one with a similar id.
+        assert!(is_replaced(&layout, "x-2", command));
+        let mut txn = Txn::new();
+        disintegrate(&out.files, &mut txn).unwrap();
+        txn.commit();
+        assert!(!is_replaced(&layout, "x", command), "a missing file");
+    }
+}
+
+#[test]
+fn an_edited_wrapper_is_the_users() {
+    let (_dir, layout, exec) = setup();
+    let path = layout.bin.join("unpakt-fixture-foo");
+    let record = FileRecord {
+        path: path.clone(),
+        kind: FileKind::Bin,
+    };
+    fs::write(
+        &path,
+        format!("#!/bin/sh\nexport A=1\nexec '{}' \"$@\"\n", exec.display()),
+    )
+    .unwrap();
+    assert!(is_replaced(&layout, "x", &record));
 }

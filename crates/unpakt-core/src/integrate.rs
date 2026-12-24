@@ -4,8 +4,9 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::desktop::{DesktopEntry, exec_line, field_codes, replace_argv0};
+use crate::desktop::DesktopEntry;
 use crate::error::{Error, Result};
+use crate::launch::{EXTRACT_AND_RUN, Installed};
 use crate::manifest::{FileKind, FileRecord};
 use crate::model::{ExecKind, Icon};
 use crate::naming::{slug, validate_command};
@@ -13,7 +14,6 @@ use crate::paths::Layout;
 use crate::txn::Txn;
 
 const PNG_SIZES: [u32; 10] = [16, 22, 24, 32, 48, 64, 96, 128, 256, 512];
-const NO_FUSE_PREFIX: &str = "env APPIMAGE_EXTRACT_AND_RUN=1 ";
 
 pub struct IntegrateReq<'a> {
     pub id: &'a str,
@@ -85,7 +85,12 @@ fn icon_target(layout: &Layout, id: &str, icon: &Icon) -> Option<PathBuf> {
     }
 }
 
-fn build_desktop(req: &IntegrateReq, has_icon: bool, warnings: &mut Vec<String>) -> DesktopEntry {
+fn build_desktop(
+    layout: &Layout,
+    req: &IntegrateReq,
+    has_icon: bool,
+    warnings: &mut Vec<String>,
+) -> DesktopEntry {
     let parsed = req
         .desktop_src
         .and_then(|src| match DesktopEntry::parse(src) {
@@ -107,22 +112,18 @@ fn build_desktop(req: &IntegrateReq, has_icon: bool, warnings: &mut Vec<String>)
     if slug(req.name) != req.id {
         entry.tag_names(req.id);
     }
-    let codes = entry.get("Exec").map(field_codes).unwrap_or_default();
-    let mut exec = exec_line(req.exec, &codes);
-    if req.no_fuse_appimage {
-        exec.insert_str(0, NO_FUSE_PREFIX);
-    }
+    let app_dir = layout.apps.join(req.id);
+    let installed = Installed {
+        exec: req.exec,
+        app_dir: &app_dir,
+        extract_and_run: req.no_fuse_appimage,
+    };
+    let bundled = entry.get("Exec").unwrap_or_default();
+    let exec = installed
+        .rewrite_exec(bundled)
+        .unwrap_or_else(|| installed.plain_exec(bundled));
     entry.set("Exec", &exec);
-    entry.rewrite_action_execs(|value| {
-        // On rollback the source is our own launcher, which may have the prefix.
-        let value = value.strip_prefix(NO_FUSE_PREFIX).unwrap_or(value);
-        let line = replace_argv0(value, req.exec)?;
-        Some(if req.no_fuse_appimage {
-            format!("{NO_FUSE_PREFIX}{line}")
-        } else {
-            line
-        })
-    });
+    entry.rewrite_action_execs(|value| installed.rewrite_exec(value));
     if has_icon {
         entry.set("Icon", &format!("unpakt-{}", req.id));
     } else {
@@ -170,9 +171,9 @@ fn refuse_unless_file_or_link(p: &Path) -> Result<()> {
 fn wrapper(exec: &Path, extract_and_run: bool) -> String {
     let quoted = exec.to_string_lossy().replace('\'', "'\\''");
     let env = if extract_and_run {
-        "env APPIMAGE_EXTRACT_AND_RUN=1 "
+        format!("env {EXTRACT_AND_RUN}=1 ")
     } else {
-        ""
+        String::new()
     };
     format!("#!/bin/sh\nexec {env}'{quoted}' \"$@\"\n")
 }
@@ -229,7 +230,7 @@ pub fn integrate(layout: &Layout, req: &IntegrateReq, txn: &mut Txn) -> Result<I
     if req.want_desktop {
         txn.create_dir_all(&layout.applications)?;
         claim(&desktop_path, req, txn)?;
-        let entry = build_desktop(req, icon_path.is_some(), &mut warnings);
+        let entry = build_desktop(layout, req, icon_path.is_some(), &mut warnings);
         txn.write(&desktop_path, entry.render().as_bytes(), 0o644)?;
         files.push(FileRecord {
             path: desktop_path,

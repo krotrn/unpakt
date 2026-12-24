@@ -60,6 +60,9 @@ All notable changes to this project are documented here. The format follows
   an app that was just updated.
 - An app whose name has no Latin letters or digits (`微信`) can be added without
   `--id`: the id comes from the package name, or from the file name.
+- Launcher entries keep the arguments and environment variables an app is meant
+  to start with, such as `--profile default` or `env GDK_BACKEND=x11`. Actions
+  such as New Window no longer pass the original program's path to the app.
 
 ### Security
 

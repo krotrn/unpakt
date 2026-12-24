@@ -158,14 +158,26 @@ file for the user. `unpakt doctor` reports journals that are still present.
 ## Desktop integration
 
 `integrate.rs` and `desktop.rs` create the launcher entry, icon and command.
-The bundled `.desktop` file is parsed and rewritten: `Exec` points at
-`apps/<id>/current/<entry>` (keeping field codes), `Icon` becomes `unpakt-<id>`,
+The bundled `.desktop` file is parsed and rewritten: `Exec` runs
+`apps/<id>/current/<entry>`, `Icon` becomes `unpakt-<id>`,
 `X-Unpakt-Id` is added, and `DBusActivatable` and `TryExec` are dropped. Icons go
 to the nearest `hicolor` size (or `scalable` for SVG). The command is a symlink
 in `~/.local/bin`, or a `#!/bin/sh` wrapper for scripts and for AppImages when
 FUSE 2 is missing (`APPIMAGE_EXTRACT_AND_RUN=1`). Before touching anything it
 refuses when a path exists and is not owned by the app (`--force` overrides),
 and when another program earlier on `PATH` would shadow the command.
+
+`launch.rs` rewrites the `Exec` of the main entry and of every action by the same
+rule. Variables set by a leading `env` and all arguments are kept when the
+program it names is the app itself: a file under `apps/<id>`, `AppRun`, a program
+with the entry's file name, or any other name (an alias) that is neither a known
+runner (a shell, an interpreter such as `java` or `python3`, `env` with options,
+a tool that starts other programs) nor a different file of the same package. For
+those, only the file arguments (`%f %F %u %U`) are kept, because the rest is not
+meant for the app. The same goes for the arguments when one is a path below
+`/opt` or `/usr` that does not exist, since the app's data is not at its original
+place. `APPIMAGE_EXTRACT_AND_RUN=1` is dropped and added again as the system needs
+it, so rewriting unpakt's own launcher, as a rollback does, changes nothing else.
 
 ## Update and rollback
 

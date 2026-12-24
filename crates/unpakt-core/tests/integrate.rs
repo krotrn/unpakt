@@ -638,3 +638,140 @@ fn id_suffix_reaches_bundled_and_localized_names_on_one_line() {
     assert!(text.contains("Name[de]=Ursprung (orig-alt)\n"), "{text}");
     assert!(text.contains("Comment=Name stays\n"), "{text}");
 }
+
+/// The main entry's and the one action's `Exec` after integrating a launcher
+/// in which both run `value`, with the installed program as `<app>`.
+fn rewritten(layout: &Layout, exec: &Path, value: &str, no_fuse: bool) -> (String, String) {
+    let pv = OsString::from(&layout.bin);
+    let src = format!(
+        "[Desktop Entry]\nType=Application\nName=Orig\nExec={value}\nActions=a;\n\n\
+[Desktop Action a]\nName=A\nExec={value}\n"
+    );
+    let mut r = req(exec, &pv);
+    r.command = None;
+    r.desktop_src = Some(&src);
+    r.no_fuse_appimage = no_fuse;
+    let mut txn = Txn::new();
+    let out = integrate(layout, &r, &mut txn).unwrap();
+    txn.commit();
+    let desktop = layout.applications.join("unpakt-x.desktop");
+    let text = fs::read_to_string(&desktop).unwrap();
+    let mut txn = Txn::new();
+    disintegrate(&out.files, &mut txn).unwrap();
+    txn.commit();
+    let execs: Vec<String> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("Exec="))
+        .map(|l| l.replace(&exec.display().to_string(), "<app>"))
+        .collect();
+    let [main, action] = &execs[..] else {
+        panic!("expected two Exec lines in\n{text}");
+    };
+    (main.clone(), action.clone())
+}
+
+#[test]
+fn launchers_keep_the_arguments_of_the_app() {
+    let (_dir, layout, exec) = setup();
+    for (value, want) in [
+        ("AppRun %U", "<app> %U"),
+        ("app --profile default %F", "<app> --profile default %F"),
+        (
+            "env GDK_BACKEND=x11 va --profile default --minimized %U",
+            "env GDK_BACKEND=x11 <app> --profile default --minimized %U",
+        ),
+        (
+            "env GDK_BACKEND=x11 /usr/bin/office --new-window",
+            "env GDK_BACKEND=x11 <app> --new-window",
+        ),
+        (
+            "/usr/bin/env A=1 \"B=two words\" /opt/office/office \"x y\" %i",
+            "env A=1 \"B=two words\" <app> \"x y\" %i",
+        ),
+        ("env va --x", "<app> --x"),
+        // Another program that is only started with an assignment look-alike.
+        ("va GDK_BACKEND=x11", "<app> GDK_BACKEND=x11"),
+    ] {
+        let want = (want.to_string(), want.to_string());
+        assert_eq!(rewritten(&layout, &exec, value, false), want, "{value}");
+    }
+}
+
+#[test]
+fn arguments_of_another_program_are_not_given_to_the_app() {
+    let (_dir, layout, exec) = setup();
+    for value in [
+        "sh -c \"va --x\" %U",
+        "/bin/bash /usr/bin/va --x %U",
+        "java -jar /usr/share/va/va.jar %U",
+        "/usr/lib/jvm/java-21/bin/java -jar va.jar %U",
+        "python3 x.py --y %U",
+        "python3.12 -m va %U",
+        "env A=1 python3 x.py %U",
+        "env -i va --x %U",
+        "env -u DISPLAY va --x %U",
+        "env -S \"va --x\" %U",
+        "env A=1 -i va --x %U",
+        // Its data is not at the original place after the install.
+        "va --config /opt/unpakt-fixture-gone/va.conf %U",
+        "va --config=/usr/share/unpakt-fixture-gone/va.conf %U",
+    ] {
+        let want = ("<app> %U".to_string(), "<app> %U".to_string());
+        assert_eq!(rewritten(&layout, &exec, value, false), want, "{value}");
+    }
+}
+
+#[test]
+fn an_app_named_like_an_interpreter_keeps_its_arguments() {
+    let (_dir, layout, _) = setup();
+    let exec = layout.apps.join("x/current/bin/fish");
+    let (main, _) = rewritten(&layout, &exec, "/usr/bin/fish --login", false);
+    assert_eq!(main, "<app> --login");
+}
+
+#[test]
+fn arguments_of_another_program_in_the_package_are_not_used() {
+    let (_dir, layout, _) = setup();
+    let bin = layout.apps.join("x/current/usr/bin");
+    fs::create_dir_all(&bin).unwrap();
+    for name in ["office", "office-cli"] {
+        fs::write(bin.join(name), "x").unwrap();
+    }
+    std::os::unix::fs::symlink("office", bin.join("office-stable")).unwrap();
+    for (value, want) in [
+        // Chosen with `--entry`, while the launcher runs its sibling.
+        ("/usr/bin/office-cli --batch %U", "<app> %U"),
+        ("office-cli --batch %U", "<app> %U"),
+        ("/usr/bin/office-stable --new %U", "<app> --new %U"),
+        ("office-stable --new %U", "<app> --new %U"),
+    ] {
+        let (main, _) = rewritten(&layout, &bin.join("office"), value, false);
+        assert_eq!(main, want, "{value}");
+    }
+}
+
+#[test]
+fn rewriting_our_own_launcher_again_changes_nothing() {
+    let (_dir, layout, exec) = setup();
+    let app = exec.display().to_string();
+    let first = rewritten(&layout, &exec, "env GDK_BACKEND=x11 va --x %U", false).0;
+    assert_eq!(first, "env GDK_BACKEND=x11 <app> --x %U");
+    let mut value = first;
+    for (no_fuse, want) in [
+        (false, "env GDK_BACKEND=x11 <app> --x %U"),
+        (
+            true,
+            "env APPIMAGE_EXTRACT_AND_RUN=1 GDK_BACKEND=x11 <app> --x %U",
+        ),
+        (
+            true,
+            "env APPIMAGE_EXTRACT_AND_RUN=1 GDK_BACKEND=x11 <app> --x %U",
+        ),
+        (false, "env GDK_BACKEND=x11 <app> --x %U"),
+    ] {
+        let (main, action) = rewritten(&layout, &exec, &value.replace("<app>", &app), no_fuse);
+        assert_eq!(main, want);
+        assert_eq!(action, want);
+        value = main;
+    }
+}

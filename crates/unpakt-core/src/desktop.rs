@@ -406,6 +406,54 @@ pub fn replace_argv0(exec: &str, program: &Path) -> Option<String> {
     Some(line)
 }
 
+/// Splits the variables a leading `env` sets, as written, from the command it
+/// runs. The command is all of `exec` when it does not start with `env`, or
+/// when `env` is given options, which are not interpreted. `None` when `env`
+/// runs nothing.
+pub fn split_env(exec: &str) -> Option<(Vec<&str>, &str)> {
+    let whole = (Vec::new(), exec);
+    let Some((first, mut at)) = split_argv0(exec) else {
+        return Some(whole);
+    };
+    if Path::new(&first).file_name().is_none_or(|n| n != "env") {
+        return Some(whole);
+    }
+    let mut vars = Vec::new();
+    loop {
+        let rest = &exec[at..];
+        let (word, end) = split_argv0(rest)?;
+        if word.starts_with('-') {
+            return Some(whole);
+        }
+        if !is_assignment(&word) {
+            return Some((vars, rest.trim_start()));
+        }
+        vars.push(rest[..end].trim_start());
+        at += end;
+    }
+}
+
+/// Whether `word` has the form `NAME=value`.
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+/// The arguments of an `Exec` value (as written in the file), unquoted, up to
+/// the first one with an unterminated quote.
+pub fn exec_args(exec: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut rest = exec;
+    while let Some((word, end)) = split_argv0(rest) {
+        args.push(word);
+        rest = &rest[end..];
+    }
+    args.drain(..args.len().min(1));
+    args
+}
+
 /// The file-argument field codes (`%f %F %u %U`) of `exec`, in order.
 pub fn field_codes(exec: &str) -> Vec<String> {
     exec.split_whitespace()
@@ -476,6 +524,29 @@ Exec=foo %U\nDBusActivatable=true\n\n# actions\n[Desktop Action new]\nName=New\n
         assert_eq!(replace_argv0("", p), None);
         assert_eq!(replace_argv0("   ", p), None);
         assert_eq!(replace_argv0("\"open", p), None);
+    }
+
+    #[test]
+    fn env_is_split_from_the_command_it_runs() {
+        for (exec, vars, command) in [
+            ("app --x", &[][..], "app --x"),
+            ("env app --x", &[], "app --x"),
+            ("env A=1 _b=2 app C=3", &["A=1", "_b=2"], "app C=3"),
+            (r#"/usr/bin/env "A=x y" app"#, &[r#""A=x y""#], "app"),
+            ("env A=1 -i app", &[], "env A=1 -i app"),
+            ("env A=1 /a=b/app", &["A=1"], "/a=b/app"),
+        ] {
+            assert_eq!(split_env(exec), Some((vars.to_vec(), command)), "{exec}");
+        }
+        assert_eq!(split_env("env"), None);
+        assert_eq!(split_env("env A=1"), None);
+    }
+
+    #[test]
+    fn arguments_are_unquoted() {
+        assert_eq!(exec_args(r#"app --x "a b" %U"#), ["--x", "a b", "%U"]);
+        assert_eq!(exec_args(r#"app --x "a b"#), ["--x"]);
+        assert!(exec_args("").is_empty());
     }
 
     #[test]

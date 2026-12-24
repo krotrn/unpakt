@@ -20,6 +20,12 @@ All notable changes to this project are documented here. The format follows
 - Release assets named for macOS or Windows (`mac`, `win`), source archives and
   debug symbols are no longer picked over the Linux app.
 
+### Security
+
+- Updated `serde_json` and `url` to versions that fix published advisories,
+  including stack overflows on crafted input (RUSTSEC-2026-0592,
+  RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659).
+
 ## [0.3.0] - 2026-10-27
 
 ### Added

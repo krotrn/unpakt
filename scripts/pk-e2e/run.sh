@@ -207,7 +207,8 @@ installed_version() {
 native_install() {
   case $family in
     ubuntu) dpkg -i "$1" ;;
-    fedora) rpm -U "$1" ;;
+    # rpm 6 refuses unsigned packages by default, and the test packages are unsigned.
+    fedora) rpm -U --nosignature "$1" ;;
     arch) pacman -U --noconfirm "$1" ;;
   esac
 }

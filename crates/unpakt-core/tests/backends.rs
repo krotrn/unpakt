@@ -102,6 +102,7 @@ fn extract_preserves_exec_and_strips_setuid() {
             E::File("tool-1.0/share/data.txt", b"data", 0o644),
             E::Link("tool-1.0/bin/alias", "tool"),
             E::Hard("tool-1.0/bin/hard", "tool-1.0/bin/tool"),
+            E::Hard("tool-1.0/bin/hard-alias", "tool-1.0/bin/alias"),
         ],
     );
     let plan = plan_for(tarball, "tool");
@@ -130,6 +131,10 @@ fn extract_preserves_exec_and_strips_setuid() {
     assert_eq!(
         std::fs::read(done.version_dir.join("bin/hard")).unwrap(),
         ELF
+    );
+    assert_eq!(
+        std::fs::read_link(done.version_dir.join("bin/hard-alias")).unwrap(),
+        PathBuf::from("tool")
     );
     assert!(!l.apps.join("tool/.staging-1.0").exists());
 }
@@ -204,6 +209,17 @@ fn hostile_cases() -> Vec<Vec<E<'static>>> {
         vec![
             E::File("app/bin/app", ELF, 0o755),
             E::Hard("app/h", "/etc/passwd"),
+        ],
+        // Inside from where the symlink is, outside from where the hard link is.
+        vec![
+            E::File("app/bin/app", ELF, 0o755),
+            E::Link("app/a/b/l", "../../bin"),
+            E::Hard("app/l", "app/a/b/l"),
+        ],
+        vec![
+            E::File("app/bin/app", ELF, 0o755),
+            E::Link("app/d", "bin"),
+            E::Hard("app/h", "app/d/app"),
         ],
         // Only a directory may stand for the archive root.
         vec![E::Link("./", "/etc"), E::File("app/bin/app", ELF, 0o755)],

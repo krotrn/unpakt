@@ -37,6 +37,8 @@ All notable changes to this project are documented here. The format follows
   be followed is reported.
 - A tarball made with `tar -C folder -czf app.tar.gz .` that holds a single
   folder installs instead of being refused with `unsafe path: ./`.
+- A tarball with a hard link to a symlink installs instead of being refused, as
+  long as the link stays inside the app's own directory.
 
 ### Security
 

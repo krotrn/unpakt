@@ -270,23 +270,29 @@ fn write_entry(
             drop(out);
             fs::set_permissions(&dest, fs::Permissions::from_mode(mode)).at(&dest)?;
         }
-        StreamKind::Symlink(target) => {
-            let Some(target) = link_target(&rel, &target, links)? else {
-                return Ok(());
-            };
-            prepare_parents(staging, &rel)?;
-            remove_existing_file(&dest, &rel)?;
-            std::os::unix::fs::symlink(&target, &dest).at(&dest)?;
-        }
+        StreamKind::Symlink(target) => write_symlink(staging, &rel, &target, links)?,
         StreamKind::HardLink(source_rel) => {
+            if let Some(target) = hard_linked_symlink(staging, &source_rel)? {
+                // The same target may leave the tree when read from here, so
+                // it is checked again.
+                return write_symlink(staging, &rel, &target, links);
+            }
             prepare_parents(staging, &rel)?;
-            let source = staging.join(&source_rel);
-            check_regular_inside(staging, &source_rel)?;
             remove_existing_file(&dest, &rel)?;
-            fs::hard_link(&source, &dest).at(&dest)?;
+            fs::hard_link(staging.join(&source_rel), &dest).at(&dest)?;
         }
     }
     Ok(())
+}
+
+fn write_symlink(staging: &Path, rel: &Path, target: &Path, links: &LinkPolicy<'_>) -> Result<()> {
+    let Some(target) = link_target(rel, target, links)? else {
+        return Ok(());
+    };
+    let dest = staging.join(rel);
+    prepare_parents(staging, rel)?;
+    remove_existing_file(&dest, rel)?;
+    std::os::unix::fs::symlink(&target, &dest).at(&dest)
 }
 
 fn unpack(
@@ -367,26 +373,27 @@ fn unpack_package(meta: &PackageMeta, staging: &Path, cancel: &Cancel) -> Result
     })
 }
 
-/// A hardlink source must be an already-extracted regular file whose
-/// ancestors are all real directories.
-fn check_regular_inside(staging: &Path, rel: &Path) -> Result<()> {
+/// Checks that a hard link's source is an already extracted file or symlink
+/// whose ancestors are all real directories. Returns the target when it is a
+/// symlink.
+fn hard_linked_symlink(staging: &Path, rel: &Path) -> Result<Option<PathBuf>> {
+    let bad = || unsafe_path(format!("hard link source {}", rel.display()));
     let mut cur = staging.to_path_buf();
-    let comps: Vec<_> = rel.components().collect();
-    for (i, c) in comps.iter().enumerate() {
+    let mut comps = rel.components().peekable();
+    while let Some(c) = comps.next() {
         cur.push(c);
-        let meta = fs::symlink_metadata(&cur)
-            .map_err(|_| unsafe_path(format!("hard link source {}", rel.display())))?;
-        let ft = meta.file_type();
-        let ok = if i + 1 == comps.len() {
-            ft.is_file()
-        } else {
-            ft.is_dir()
-        };
-        if !ok {
-            return Err(unsafe_path(format!("hard link source {}", rel.display())));
+        let ft = fs::symlink_metadata(&cur).map_err(|_| bad())?.file_type();
+        if comps.peek().is_some() {
+            if !ft.is_dir() {
+                return Err(bad());
+            }
+        } else if ft.is_symlink() {
+            return fs::read_link(&cur).at(&cur).map(Some);
+        } else if ft.is_file() {
+            return Ok(None);
         }
     }
-    Ok(())
+    Err(bad())
 }
 
 /// Clears a previous non-directory entry at `dest` so a later duplicate

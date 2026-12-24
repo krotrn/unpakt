@@ -544,7 +544,7 @@ fn update_reports_a_download_url_it_cannot_check_and_updates_the_rest() {
         let err = stderr(out);
         assert_eq!(out.status.code(), Some(1), "{}{err}", stdout(out));
         assert!(err.contains("gone: check failed: "), "{err}");
-        assert_eq!(err.matches("404").count(), 1, "{err}");
+        assert_eq!(err.matches("status 404").count(), 1, "{err}");
         assert!(!stdout(out).contains("gone"), "{}", stdout(out));
     };
     let check = run(tmp.path(), &["update", "--check"]);
@@ -562,7 +562,12 @@ fn update_reports_a_download_url_it_cannot_check_and_updates_the_rest() {
     // Asked for by name, the download says why, and nothing repeats it.
     let one = run(tmp.path(), &["update", "gone"]);
     assert_eq!(one.status.code(), Some(1));
-    assert_eq!(stderr(&one).matches("404").count(), 1, "{}", stderr(&one));
+    assert_eq!(
+        stderr(&one).matches("status 404").count(),
+        1,
+        "{}",
+        stderr(&one)
+    );
 }
 
 // ── output that cannot be written ────────────────────────────────────────────

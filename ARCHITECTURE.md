@@ -190,11 +190,13 @@ rule. Variables set by a leading `env` and all arguments are kept when the
 program it names is the app itself: a file under `apps/<id>`, `AppRun`, a program
 with the entry's file name, or any other name (an alias) that is neither a known
 runner (a shell, an interpreter such as `java` or `python3`, `env` with options,
-a tool that starts other programs) nor a different file of the same package. For
-those, only the file arguments (`%f %F %u %U`) are kept, because the rest is not
-meant for the app. The same goes for the arguments when one is a path below
-`/opt` or `/usr` that does not exist, since the app's data is not at its original
-place. `APPIMAGE_EXTRACT_AND_RUN=1` is dropped and added again as the system needs
+a terminal, a tool that starts other programs), nor told to start the app by one
+of its arguments, nor a different file of the same package. For those, only the
+file arguments (`%f %F %u %U`) are kept, because the rest is not meant for the
+app. The same goes for the arguments when one is a path below `/opt` or `/usr`
+that does not exist, or a relative path in a launcher with a working folder
+(`Path`), since the app's data is not at its original place. Variables naming
+such a missing place are dropped. `APPIMAGE_EXTRACT_AND_RUN=1` is dropped and added again as the system needs
 it, so rewriting unpakt's own launcher, as a rollback does, changes nothing else.
 
 ## Update and rollback
@@ -210,8 +212,10 @@ versions beyond `KEEP_VERSIONS` (3), and commits. A failure leaves the old
 version exactly as it was.
 
 `Engine::rollback` points `current` at the next older version (`activate`) and
-re-integrates; the launcher entry and icon stay, only what they run changes.
-Nothing is deleted.
+re-integrates with the launcher that version came with, because the arguments of
+another version may not suit it. The option `launcher:<label>` keeps its text. A
+version installed before that was kept gets the launcher in place, without
+arguments in its main entry. The icon stays. Nothing is deleted.
 
 ## How the GUI drives the engine
 

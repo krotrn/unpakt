@@ -203,6 +203,27 @@ fn tarball_entry_matches_the_name_in_any_spelling() {
 }
 
 #[test]
+fn a_bundled_runtime_is_not_taken_for_the_app() {
+    for exec in [
+        "java -jar foo.jar",
+        "env A=1 java -jar foo.jar",
+        "/opt/foo/jre/bin/java -jar foo.jar",
+    ] {
+        let programs = [("foo.sh", &b"#!/bin/sh\n"[..]), ("jre/bin/java", ELF)];
+        let ranked = ranked_programs("foo-1.0.tar.gz", &programs, Some(exec));
+        assert_eq!(ranked[0], "foo.sh", "{exec}");
+    }
+    assert_eq!(
+        ranked_programs(
+            "lpn-1.0.tar.gz",
+            &[("lpn", ELF), ("bin/Main", ELF)],
+            Some("env A=1 Main %U"),
+        )[0],
+        "bin/Main"
+    );
+}
+
+#[test]
 fn tarball_entry_is_the_program_of_the_desktop_file() {
     for exec in [
         "LongProgramName %U",

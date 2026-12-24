@@ -30,6 +30,7 @@ fn req<'a>(exec: &'a Path, path_var: &'a std::ffi::OsStr) -> IntegrateReq<'a> {
         exec,
         kind: ExecKind::Elf,
         desktop_src: None,
+        keep_args: true,
         icon: None,
         want_desktop: true,
         command: Some("unpakt-fixture-foo"),
@@ -711,6 +712,12 @@ fn arguments_of_another_program_are_not_given_to_the_app() {
         "env -i va --x %U",
         "env -u DISPLAY va --x %U",
         "env -S \"va --x\" %U",
+        "konsole -e va --x %U",
+        "gnome-terminal -- va %U",
+        "ionice -c3 va %U",
+        "npx va %U",
+        // Any other program that is told to start the app.
+        "unheard-of --title t /usr/bin/app --x %U",
         "env A=1 -i va --x %U",
         // Its data is not at the original place after the install.
         "va --config /opt/unpakt-fixture-gone/va.conf %U",
@@ -718,6 +725,42 @@ fn arguments_of_another_program_are_not_given_to_the_app() {
     ] {
         let want = ("<app> %U".to_string(), "<app> %U".to_string());
         assert_eq!(rewritten(&layout, &exec, value, false), want, "{value}");
+    }
+}
+
+#[test]
+fn variables_naming_a_missing_place_are_dropped() {
+    let (_dir, layout, exec) = setup();
+    let value = "env A=1 JAVA_HOME=/opt/unpakt-fixture-gone/jre \
+\"LD_LIBRARY_PATH=/usr/lib:/opt/unpakt-fixture-gone/my lib\" B=/usr/lib /opt/office/office --x %U";
+    let (main, action) = rewritten(&layout, &exec, value, false);
+    assert_eq!(main, "env A=1 B=/usr/lib <app> --x %U");
+    assert_eq!(action, main);
+}
+
+#[test]
+fn arguments_that_need_the_original_working_folder_are_dropped() {
+    let (_dir, layout, exec) = setup();
+    let pv = OsString::from(&layout.bin);
+    for (path, want) in [
+        ("Path=/opt/office\n", " %F"),
+        ("Path=\n", " --config conf/a.ini %F"),
+        ("", " --config conf/a.ini %F"),
+    ] {
+        let src = format!(
+            "[Desktop Entry]\nType=Application\nName=Orig\n{path}\
+Exec=/opt/office/app --config conf/a.ini %F\n"
+        );
+        let mut r = req(&exec, &pv);
+        r.command = None;
+        r.desktop_src = Some(&src);
+        let mut txn = Txn::new();
+        let out = integrate(&layout, &r, &mut txn).unwrap();
+        let text = fs::read_to_string(layout.applications.join("unpakt-x.desktop")).unwrap();
+        disintegrate(&out.files, &mut txn).unwrap();
+        txn.commit();
+        let line = format!("Exec={}{want}", exec.display());
+        assert!(text.lines().any(|l| l == line), "{path:?}\n{text}");
     }
 }
 

@@ -28,7 +28,7 @@ use crate::integrate::{
 };
 use crate::journal::{Expect, Intent};
 use crate::lock::{self, WriteLock};
-use crate::manifest::{AppRecord, FileKind, FileRecord, Manifest, VersionRecord};
+use crate::manifest::{AppRecord, FileKind, FileRecord, Manifest, VersionRecord, launcher_option};
 use crate::model::{
     Artifact, EntryCandidate, FormatKind, Icon, PackageFamily, Payload, PayloadIndex, Release,
     SourceCfg, SourceKind,
@@ -1138,6 +1138,7 @@ impl Engine {
                 exec: &exec,
                 kind: installed.kind,
                 desktop_src: p.plan.payload.desktop.as_deref(),
+                keep_args: true,
                 icon: p.plan.payload.icon.as_ref(),
                 want_desktop: p.want_desktop,
                 command: p.command.as_deref(),
@@ -1195,6 +1196,8 @@ impl Engine {
         if let Some(accepted) = &accepted {
             options.push(("compat.accepted", accepted));
         }
+        let launcher = launcher_option(&version.label);
+        options.push((&launcher, p.plan.payload.desktop.as_deref().unwrap_or("")));
         self.finish(txn, |manifest| {
             manifest.commit_install_with(&app, &version, &integration.files, &options, &[])
         })?;
@@ -1439,6 +1442,7 @@ impl Engine {
                 exec: &exec,
                 kind: installed.kind,
                 desktop_src: p.plan.payload.desktop.as_deref(),
+                keep_args: true,
                 icon: p.plan.payload.icon.as_ref(),
                 want_desktop: app.desktop,
                 command: app.command.as_deref(),
@@ -1492,11 +1496,12 @@ impl Engine {
                 .collect::<Vec<_>>()
                 .join(",")
         });
-        let options: Vec<(&str, &str)> = accepted_text
-            .as_deref()
-            .map(|text| ("compat.accepted", text))
-            .into_iter()
-            .collect();
+        let launcher = launcher_option(&label);
+        let mut options = vec![(
+            launcher.as_str(),
+            p.plan.payload.desktop.as_deref().unwrap_or(""),
+        )];
+        options.extend(accepted_text.as_deref().map(|t| ("compat.accepted", t)));
         self.finish(txn, |manifest| {
             manifest.commit_install_with(
                 &record,
@@ -1530,8 +1535,8 @@ impl Engine {
     }
 
     /// Points `current` at the already installed `target` and re-integrates
-    /// it. The launcher entry and icon stay as installed; only what they run
-    /// changes.
+    /// it, with the launcher entry that version came with. The icon stays as
+    /// installed.
     fn activate(
         &mut self,
         app: &AppRecord,
@@ -1548,10 +1553,17 @@ impl Engine {
         }
 
         self.emit(Progress::Installing);
-        let desktop_src = files
-            .iter()
-            .find(|f| f.kind == FileKind::Desktop)
-            .and_then(|f| std::fs::read_to_string(&f.path).ok());
+        // Versions installed before launchers were kept have only the one in
+        // place, whose arguments may be meant for another version.
+        let own = self.manifest.option(id, &launcher_option(&target.label))?;
+        let keep_args = own.is_some();
+        let desktop_src = match own {
+            Some(text) => Some(text).filter(|text| !text.is_empty()),
+            None => files
+                .iter()
+                .find(|f| f.kind == FileKind::Desktop)
+                .and_then(|f| std::fs::read_to_string(&f.path).ok()),
+        };
         let icon = files
             .iter()
             .find(|f| f.kind == FileKind::Icon)
@@ -1574,6 +1586,7 @@ impl Engine {
                 exec: &exec,
                 kind: target.exec_kind,
                 desktop_src: desktop_src.as_deref(),
+                keep_args,
                 icon: icon.as_ref(),
                 want_desktop: app.desktop,
                 command: app.command.as_deref(),

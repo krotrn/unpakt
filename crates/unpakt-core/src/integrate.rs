@@ -22,6 +22,9 @@ pub struct IntegrateReq<'a> {
     pub exec: &'a Path,
     pub kind: ExecKind,
     pub desktop_src: Option<&'a str>,
+    /// Whether `desktop_src` is of the version being started, so that its
+    /// arguments are meant for it.
+    pub keep_args: bool,
     pub icon: Option<&'a Icon>,
     pub want_desktop: bool,
     pub command: Option<&'a str>,
@@ -168,11 +171,15 @@ fn build_desktop(
         extract_and_run: req.no_fuse_appimage,
     };
     let bundled = entry.get("Exec").unwrap_or_default();
-    let exec = installed
-        .rewrite_exec(bundled)
-        .unwrap_or_else(|| installed.plain_exec(bundled));
+    let in_folder = entry.get("Path").is_some_and(|p| !p.trim().is_empty());
+    let exec = if req.keep_args {
+        installed.rewrite_exec(bundled, in_folder)
+    } else {
+        None
+    }
+    .unwrap_or_else(|| installed.plain_exec(bundled));
     entry.set("Exec", &exec);
-    entry.rewrite_action_execs(|value| installed.rewrite_exec(value));
+    entry.rewrite_action_execs(|value| installed.rewrite_exec(value, in_folder));
     if has_icon {
         entry.set("Icon", &format!("unpakt-{}", req.id));
     } else {

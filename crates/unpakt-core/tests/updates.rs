@@ -164,6 +164,57 @@ fn launcher_actions_still_run_the_app_after_a_rollback_without_fuse() {
 }
 
 #[test]
+fn a_version_is_started_with_its_own_arguments() {
+    let forge = MockForge::start();
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let publish = |version: &str, exec: &str| {
+        let name = format!("Unpakt-Fixture-Arg-{version}.AppImage");
+        let elf = format!("\x7fELF-fixture-{version}");
+        let desktop =
+            format!("[Desktop Entry]\nType=Application\nName=Unpakt Fixture Arg\nExec={exec}\n");
+        let path = build_appimage(
+            src.path(),
+            &name,
+            &[
+                E::File("AppRun", elf.as_bytes(), 0o755),
+                E::File("unpakt-fixture-arg.desktop", desktop.as_bytes(), 0o644),
+            ],
+        );
+        forge.publish(version, vec![(name, std::fs::read(path).unwrap())]);
+    };
+    let mut engine = engine(root.path(), &forge);
+    let layout = engine.layout().clone();
+    publish("1.0.0", "AppRun --old %U");
+    let id = install_latest(&mut engine);
+    publish("2.0.0", "env NEW=1 AppRun gui --new %U");
+    engine.update(&id).unwrap();
+    let app = layout.apps.join(&id).join("current");
+    let app = format!("{}/{id}.AppImage", app.display());
+    assert_eq!(
+        exec_of(&layout, &id),
+        format!("env NEW=1 {app} gui --new %U")
+    );
+
+    engine.rollback(&id).unwrap();
+    assert_eq!(exec_of(&layout, &id), format!("{app} --old %U"));
+    // Forward again, to the version that is still installed.
+    engine.update(&id).unwrap();
+    assert_eq!(
+        exec_of(&layout, &id),
+        format!("env NEW=1 {app} gui --new %U")
+    );
+
+    // Installed by an unpakt that did not keep the launcher of each version:
+    // the one in place may belong to the other version.
+    let db = rusqlite::Connection::open(&layout.db).unwrap();
+    db.execute("DELETE FROM options WHERE key LIKE 'launcher:%'", [])
+        .unwrap();
+    engine.rollback(&id).unwrap();
+    assert_eq!(exec_of(&layout, &id), format!("{app} %U"));
+}
+
+#[test]
 fn update_check_update_rollback() {
     let forge = MockForge::start();
     let src = tempfile::tempdir().unwrap();

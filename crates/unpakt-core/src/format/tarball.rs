@@ -11,8 +11,9 @@ use super::tree::{
 };
 use super::{Confidence, FormatPlugin, is_tar_file, open_tar, refuse_pax_sparse};
 use crate::cancel::Cancel;
-use crate::desktop::{DesktopEntry, exec_argv0};
+use crate::desktop::{DesktopEntry, exec_argv0, split_env};
 use crate::error::{Error, Result};
+use crate::launch::is_runner;
 use crate::model::{Artifact, EntryCandidate, ExecKind, FormatKind, Icon, Payload};
 use crate::naming::{parse_file_name, slug};
 
@@ -98,7 +99,10 @@ impl FormatPlugin for Tarball {
         if let Some(program) = desktop_entry
             .as_ref()
             .and_then(|d| d.get("Exec"))
-            .and_then(exec_argv0)
+            .and_then(split_env)
+            .and_then(|(_, command)| exec_argv0(command))
+            // A bundled `java` or `python` is not the app.
+            .filter(|argv0| !is_runner(argv0))
             .and_then(|argv0| find_program(&entries, &argv0))
         {
             prefer_program(&items, &mut entries, &program);

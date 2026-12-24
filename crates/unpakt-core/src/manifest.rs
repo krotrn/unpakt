@@ -211,6 +211,12 @@ fn take_commands(tx: &rusqlite::Transaction, id: &str, files: &[FileRecord]) -> 
     Ok(())
 }
 
+/// The option that keeps the launcher shipped with the version `label`; empty
+/// when it had none.
+pub(crate) fn launcher_option(label: &str) -> String {
+    format!("launcher:{label}")
+}
+
 impl Manifest {
     pub fn open(path: &Path) -> Result<Manifest> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -265,7 +271,7 @@ impl Manifest {
     }
 
     /// Like `commit_install`, and in the same transaction also stores `options`
-    /// and drops the version rows labelled in `prune`.
+    /// and drops the versions labelled in `prune`.
     pub fn commit_install_with(
         &mut self,
         app: &AppRecord,
@@ -342,6 +348,10 @@ impl Manifest {
             tx.execute(
                 "DELETE FROM versions WHERE app_id = ?1 AND label = ?2",
                 params![app.id, label],
+            )?;
+            tx.execute(
+                "DELETE FROM options WHERE app_id = ?1 AND key = ?2",
+                params![app.id, launcher_option(label)],
             )?;
         }
         tx.commit()?;

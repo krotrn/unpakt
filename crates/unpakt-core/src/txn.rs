@@ -395,7 +395,7 @@ mod tests {
         let mut txn = Txn::journaled(Cancel::new(), &jdir, intent).unwrap();
         txn.mkdir(&d, Undo::RemoveNew(d.clone())).unwrap_err();
         let jpath = fs::read_dir(&jdir).unwrap().next().unwrap().unwrap().path();
-        let (_, steps) = crate::journal::read(&jpath).unwrap();
+        let (_, steps) = crate::journal::read(&jpath).unwrap().unwrap();
         assert!(steps.is_empty());
         drop(txn);
         assert_eq!(fs::read(d.join("keep")).unwrap(), b"k");

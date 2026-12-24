@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A full disk or a crash at the very start of a change no longer makes unpakt
+  refuse every later change until a journal file is deleted by hand.
+
 ## [0.3.0] - 2026-10-27
 
 ### Added

@@ -6,6 +6,7 @@
 //! and the manifest commit; whoever opens the manifest next settles it.
 
 use crate::error::{Error, IoResultExt, Result};
+use crate::journal::write_new;
 use crate::lock::WriteLock;
 use crate::manifest::{AppRecord, Manifest, VersionRecord};
 use crate::model::{ExecKind, FormatKind, SourceCfg, SourceKind};
@@ -13,8 +14,7 @@ use crate::packagekit::PackageKit;
 use crate::version::compare_package;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -100,14 +100,7 @@ impl NativeJournal {
         let n = COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
         let path = dir.join(format!("{}-{n}.json", std::process::id()));
         let text = serde_json::to_string(intent).map_err(|e| Error::Parse(e.to_string()))?;
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .at(&path)?;
-        file.write_all(text.as_bytes()).at(&path)?;
-        file.sync_all().at(&path)?;
-        File::open(dir).and_then(|d| d.sync_all()).at(dir)?;
+        write_new(dir, &path, text.as_bytes())?;
         Ok(NativeJournal { path })
     }
 
@@ -116,8 +109,8 @@ impl NativeJournal {
         fs::remove_file(&self.path).at(&self.path)
     }
 
-    /// The journals left in `dir`, sorted by file name.
-    pub(crate) fn pending(dir: &Path) -> Result<Vec<(PathBuf, NativeIntent)>> {
+    /// The journal files in `dir`, sorted by name.
+    fn files(dir: &Path) -> Result<Vec<PathBuf>> {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -131,7 +124,28 @@ impl NativeJournal {
             }
         }
         paths.sort();
-        paths
+        Ok(paths)
+    }
+
+    /// Deletes the journals whose writing was cut short. PackageKit is asked
+    /// only after the whole intent is on disk, so nothing was changed. Call
+    /// with the write lock held: a live process may still be writing its own.
+    fn drop_torn(dir: &Path) -> Result<()> {
+        for path in Self::files(dir)? {
+            let bytes = fs::read(&path).at(&path)?;
+            let torn = bytes.iter().all(|b| *b == 0)
+                || serde_json::from_slice::<NativeIntent>(&bytes).is_err_and(|e| e.is_eof());
+            if torn {
+                fs::remove_file(&path).at(&path)?;
+                tracing::warn!("dropped {}: its operation never started", path.display());
+            }
+        }
+        Ok(())
+    }
+
+    /// The journals left in `dir`, sorted by file name.
+    pub(crate) fn pending(dir: &Path) -> Result<Vec<(PathBuf, NativeIntent)>> {
+        Self::files(dir)?
             .into_iter()
             .map(|path| {
                 let bytes = fs::read(&path).at(&path)?;
@@ -154,6 +168,7 @@ pub(crate) fn recover_native(
     manifest: &mut Manifest,
     pk: &dyn PackageKit,
 ) -> Result<usize> {
+    NativeJournal::drop_torn(dir)?;
     let mut settled = 0;
     for (path, intent) in NativeJournal::pending(dir)? {
         let installed = match pk.resolve_installed(&intent.pk_name) {
@@ -511,5 +526,19 @@ mod tests {
             Err(Error::Parse(m)) => assert!(m.contains("x.json"), "{m}"),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn journal_torn_while_written_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manifest = Manifest::open_in_memory().unwrap();
+        let text = serde_json::to_string(&intent()).unwrap();
+        for (n, torn) in ["", &text[..20], "\0\0\0\0"].iter().enumerate() {
+            fs::write(dir.path().join(format!("1-{n}.json")), torn).unwrap();
+        }
+        let pk = resolver(Some("hello;1.0;amd64;local"));
+        assert_eq!(settle(dir.path(), &mut manifest, &pk).unwrap(), 0);
+        assert!(installed(&manifest).is_none());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }

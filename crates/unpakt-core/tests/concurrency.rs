@@ -384,6 +384,25 @@ fn bad_journal_blocks_mutations() {
     assert!(engine.doctor().iter().any(|c| c.name == "journal" && c.ok));
 }
 
+#[test]
+fn journal_torn_before_any_step_does_not_block_mutations() {
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = engine(root.path());
+    let id = install_local(&mut engine, src.path());
+    let layout = engine.layout().clone();
+    std::fs::create_dir_all(journal_dir(&layout)).unwrap();
+    // A full disk or a crash while the header was written: nothing had changed.
+    let header = r#"{"app":"x","expect":"Absent"}"#;
+    for (n, torn) in ["", &header[..12], header, "\0\0\0\0"].iter().enumerate() {
+        std::fs::write(journal_dir(&layout).join(format!("1-{n}.jsonl")), torn).unwrap();
+    }
+
+    engine.remove(&id).unwrap();
+    assert!(engine.list().unwrap().is_empty());
+    assert!(journal_files(&layout).is_empty());
+}
+
 fn write_journal(layout: &Layout, name: &str, lines: &[String]) -> std::path::PathBuf {
     std::fs::create_dir_all(journal_dir(layout)).unwrap();
     let path = journal_dir(layout).join(name);

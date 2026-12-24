@@ -58,7 +58,11 @@ pub fn recover(_lock: &WriteLock, layout: &Layout, manifest: &Manifest) -> Resul
                 path.display()
             ))
         };
-        let (intent, steps) = journal::read(&path).map_err(|e| refuse(e.to_string()))?;
+        let Some((intent, steps)) = journal::read(&path).map_err(|e| refuse(e.to_string()))? else {
+            fs::remove_file(&path).map_err(|e| refuse(format!("cannot delete it: {e}")))?;
+            tracing::warn!("dropped {}: its operation never started", path.display());
+            continue;
+        };
         check_paths(layout, &steps).map_err(refuse)?;
 
         let committed = match &intent.expect {

@@ -43,15 +43,8 @@ impl Journal {
         fs::create_dir_all(dir).at(dir)?;
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = dir.join(format!("{}-{n}.jsonl", std::process::id()));
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .at(&path)?;
         let header = line(intent)?;
-        file.write_all(header.as_bytes()).at(&path)?;
-        file.sync_all().at(&path)?;
-        File::open(dir).and_then(|d| d.sync_all()).at(dir)?;
+        let file = write_new(dir, &path, header.as_bytes())?;
         let len = header.len() as u64;
         Ok(Journal {
             file,
@@ -85,17 +78,42 @@ impl Journal {
     }
 }
 
+/// Creates `path` in `dir` holding `bytes`, durably. Leaves no file behind when
+/// that fails, so an operation that never started has nothing to recover.
+pub(crate) fn write_new(dir: &Path, path: &Path, bytes: &[u8]) -> Result<File> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .at(path)?;
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .at(path)
+        .and_then(|()| File::open(dir).and_then(|d| d.sync_all()).at(dir));
+    if let Err(e) = written {
+        let _ = fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(file)
+}
+
 fn line<T: Serialize>(value: &T) -> Result<String> {
     let mut s = serde_json::to_string(value).map_err(|e| Error::Parse(e.to_string()))?;
     s.push('\n');
     Ok(s)
 }
 
-/// Reads a journal. A torn or unparsable last line is ignored: its step was
-/// recorded before it ran, so it never ran. Anything else unparsable is an error.
-pub(crate) fn read(path: &Path) -> Result<(Intent, Vec<Undo>)> {
+/// Reads a journal, or returns `None` when its header line was never finished:
+/// the header is on disk before the first step runs, so nothing was changed.
+/// A torn or unparsable last line is ignored: its step was recorded before it
+/// ran, so it never ran. Anything else unparsable is an error.
+pub(crate) fn read(path: &Path) -> Result<Option<(Intent, Vec<Undo>)>> {
     let bytes = fs::read(path).at(path)?;
     let text = String::from_utf8_lossy(&bytes);
+    let Some((header, _)) = text.split_once('\n') else {
+        return Ok(None);
+    };
     let mut lines: Vec<&str> = text.split('\n').collect();
     if lines.last() == Some(&"") {
         lines.pop();
@@ -103,9 +121,6 @@ pub(crate) fn read(path: &Path) -> Result<(Intent, Vec<Undo>)> {
     let bad = |what: &str, e: serde_json::Error| {
         Error::Parse(format!("{what} in journal {}: {e}", path.display()))
     };
-    let header = lines
-        .first()
-        .ok_or_else(|| Error::Parse(format!("empty journal {}", path.display())))?;
     let intent: Intent = serde_json::from_str(header).map_err(|e| bad("bad header", e))?;
     let mut steps = Vec::new();
     let last = lines.len() - 1;
@@ -116,7 +131,7 @@ pub(crate) fn read(path: &Path) -> Result<(Intent, Vec<Undo>)> {
             Err(e) => return Err(bad(&format!("corrupt record on line {}", i + 1), e)),
         }
     }
-    Ok((intent, steps))
+    Ok(Some((intent, steps)))
 }
 
 #[cfg(test)]
@@ -153,7 +168,7 @@ mod tests {
     fn round_trips_intent_and_steps() {
         let tmp = tempfile::tempdir().unwrap();
         let j = written(&tmp.path().join("journal"));
-        let (i, s) = read(j.path()).unwrap();
+        let (i, s) = read(j.path()).unwrap().unwrap();
         assert_eq!(i, intent());
         assert_eq!(s, steps());
     }
@@ -164,7 +179,7 @@ mod tests {
         let j = written(tmp.path());
         let mut f = fs::OpenOptions::new().append(true).open(j.path()).unwrap();
         f.write_all(b"{\"Restore\":{").unwrap();
-        let (_, s) = read(j.path()).unwrap();
+        let (_, s) = read(j.path()).unwrap().unwrap();
         assert_eq!(s, steps());
     }
 

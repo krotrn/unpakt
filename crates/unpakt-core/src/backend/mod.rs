@@ -1,6 +1,8 @@
 //! Backends turn an inspected package into an installed version directory.
 
+use std::fs::File;
 use std::io::{Read, Write};
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use crate::cancel::Cancel;
@@ -75,5 +77,23 @@ fn copy_cancellable(
             return Ok(());
         }
         to.write_all(&buf[..n]).at(at)?;
+    }
+}
+
+/// Like [`copy_cancellable`] into a new file, but leaves holes where `from`
+/// yields zeros, so an archive cannot fill the disk with a hole it declares.
+fn copy_sparse(from: &mut dyn Read, to: &mut File, cancel: &Cancel, at: &Path) -> Result<()> {
+    let mut buf = vec![0u8; COPY_CHUNK];
+    let mut len = 0u64;
+    loop {
+        cancel.check()?;
+        let n = from.read(&mut buf).at(at)?;
+        if n == 0 {
+            return to.set_len(len).at(at);
+        }
+        if buf[..n].iter().any(|b| *b != 0) {
+            to.write_all_at(&buf[..n], len).at(at)?;
+        }
+        len += n as u64;
     }
 }

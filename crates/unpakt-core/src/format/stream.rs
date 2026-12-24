@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
-use super::{cpio, decompress, peek_head};
+use super::{cpio, decompress, is_tar_file, peek_head, refuse_pax_sparse};
 use crate::error::{Error, IoResultExt, Result};
 
 /// Where a package payload is read from. The inner compression is always
@@ -34,6 +34,8 @@ pub(crate) struct StreamEntry<'a> {
     pub kind: StreamKind,
     /// The raw mode, including setuid and setgid bits.
     pub mode: u32,
+    /// Whether the archive stores holes, which `reader` yields as zeros.
+    pub sparse: bool,
     pub reader: &'a mut dyn Read,
 }
 
@@ -87,6 +89,7 @@ pub(crate) fn for_each_entry(
                     path,
                     kind,
                     mode: entry.mode,
+                    sparse: false,
                     reader: entry.reader,
                 })?;
             }
@@ -114,16 +117,21 @@ fn tar_entries(
         }
         let kind = match entry.header().entry_type() {
             tar::EntryType::Directory => StreamKind::Dir,
-            tar::EntryType::Regular | tar::EntryType::Continuous => StreamKind::File,
+            ty if is_tar_file(ty) => {
+                refuse_pax_sparse(&mut entry)?;
+                StreamKind::File
+            }
             tar::EntryType::Symlink => StreamKind::Symlink(link_target(&entry)?),
             tar::EntryType::Link => StreamKind::HardLink(normalize(&link_target(&entry)?)?),
             _ => continue,
         };
         let mode = entry.header().mode().map_err(bad)?;
+        let sparse = entry.header().entry_type().is_gnu_sparse();
         f(StreamEntry {
             path,
             kind,
             mode,
+            sparse,
             reader: &mut entry,
         })?;
     }
@@ -327,6 +335,37 @@ mod tests {
             collect(&src).unwrap(),
             vec![(PathBuf::from("usr/x"), StreamKind::File)]
         );
+    }
+
+    #[test]
+    fn stream_tar_yields_sparse_files() {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::GNUSparse);
+        h.set_path("usr/x").unwrap();
+        h.set_mode(0o755);
+        h.set_size(512);
+        let gnu = h.as_gnu_mut().unwrap();
+        gnu.realsize.copy_from_slice(b"00000002000\0");
+        gnu.sparse[0].offset.copy_from_slice(b"00000001000\0");
+        gnu.sparse[0].numbytes.copy_from_slice(b"00000001000\0");
+        h.set_cksum();
+        let mut b = tar::Builder::new(Vec::new());
+        b.append(&h, &[7u8; 512][..]).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p.tar");
+        std::fs::write(&path, b.into_inner().unwrap()).unwrap();
+
+        let mut seen = Vec::new();
+        for_each_entry(&DataSource::Tar { path, skip: vec![] }, |e| {
+            let mut data = Vec::new();
+            e.reader.read_to_end(&mut data).unwrap();
+            seen.push((e.path, e.kind, data));
+            Ok(())
+        })
+        .unwrap();
+        let mut want = vec![0u8; 512];
+        want.extend([7u8; 512]);
+        assert_eq!(seen, vec![(PathBuf::from("usr/x"), StreamKind::File, want)]);
     }
 
     #[test]

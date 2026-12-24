@@ -19,6 +19,8 @@ All notable changes to this project are documented here. The format follows
   A system-wide app is still updated only when the package version is newer.
 - Release assets named for macOS or Windows (`mac`, `win`), source archives and
   debug symbols are no longer picked over the Linux app.
+- Sparse files in a tarball are installed instead of being left out. A tarball
+  that stores them in the pax sparse format is refused with a message.
 
 ### Security
 

@@ -149,6 +149,42 @@ pub(crate) fn open_tar(path: &Path) -> Result<tar::Archive<Box<dyn Read>>> {
     Ok(tar::Archive::new(decompress(reader, &head)?))
 }
 
+/// Whether a tar entry of this type is a file with contents. The reader fills
+/// the holes of a GNU sparse file with zeros.
+pub(crate) fn is_tar_file(ty: tar::EntryType) -> bool {
+    use tar::EntryType::{Continuous, GNUSparse, Regular};
+    matches!(ty, Regular | Continuous | GNUSparse)
+}
+
+/// Refuses a file stored in the pax sparse formats. The tar reader does not
+/// know them and would hand out the sparse map or squeezed data as contents.
+pub(crate) fn refuse_pax_sparse<R: Read>(entry: &mut tar::Entry<'_, R>) -> Result<()> {
+    let bad = |e: std::io::Error| Error::Parse(format!("invalid tar archive: {e}"));
+    let Some(extensions) = entry.pax_extensions().map_err(bad)? else {
+        return Ok(());
+    };
+    let mut sparse = false;
+    let mut name = None;
+    // Records the reader cannot parse, such as a binary xattr with a newline in
+    // it, say nothing about sparseness.
+    for extension in extensions.flatten() {
+        sparse |= extension.key_bytes().starts_with(b"GNU.sparse.");
+        if extension.key_bytes() == b"GNU.sparse.name" {
+            name = Some(String::from_utf8_lossy(extension.value_bytes()).into_owned());
+        }
+    }
+    if !sparse {
+        return Ok(());
+    }
+    let name = match name {
+        Some(name) => name,
+        None => entry.path().map_err(bad)?.display().to_string(),
+    };
+    Err(Error::Unsupported(format!(
+        "{name} is stored as a pax sparse file, which unpakt cannot unpack"
+    )))
+}
+
 /// Copies the first bytes of `reader` without consuming them.
 pub(crate) fn peek_head(reader: &mut impl BufRead) -> std::io::Result<Vec<u8>> {
     let buf = reader.fill_buf()?;

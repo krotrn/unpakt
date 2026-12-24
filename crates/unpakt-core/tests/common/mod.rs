@@ -416,6 +416,29 @@ pub fn build_rpm_full(
     path
 }
 
+/// A tar with an executable at `path` stored the way GNU `tar --sparse` does:
+/// `data` (one 512-byte block), then a hole up to `real_size`.
+pub fn sparse_tar(path: &str, data: &[u8; 512], real_size: u64) -> Vec<u8> {
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::GNUSparse);
+    header.set_mode(0o755);
+    header.set_path(path).unwrap();
+    header.set_size(512);
+    let gnu = header.as_gnu_mut().unwrap();
+    let octal = |field: &mut [u8; 12], n: u64| {
+        field.copy_from_slice(format!("{n:011o}\0").as_bytes());
+    };
+    octal(&mut gnu.realsize, real_size);
+    octal(&mut gnu.sparse[0].offset, 0);
+    octal(&mut gnu.sparse[0].numbytes, 512);
+    octal(&mut gnu.sparse[1].offset, real_size);
+    octal(&mut gnu.sparse[1].numbytes, 0);
+    header.set_cksum();
+    let mut builder = tar::Builder::new(Vec::new());
+    builder.append(&header, &data[..]).unwrap();
+    builder.into_inner().unwrap()
+}
+
 /// Writes a pacman package named `name` under `dir`: `.PKGINFO` first, then
 /// the optional `.INSTALL`, then `data`.
 pub fn build_pacman(

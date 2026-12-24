@@ -5,12 +5,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use tar::EntryType;
 
-use super::{Backend, Installed, Plan, copy_cancellable, version_dir};
+use super::{Backend, Installed, Plan, copy_cancellable, copy_sparse, version_dir};
 use crate::cancel::Cancel;
 use crate::error::{Error, IoResultExt, Result};
-use crate::format::open_tar;
 use crate::format::package::{resolve_dir_in_payload, resolve_in_payload};
 use crate::format::stream::{StreamEntry, StreamKind, for_each_entry};
+use crate::format::{is_tar_file, open_tar};
 use crate::model::{FormatKind, PackageMeta, Payload, PayloadIndex};
 use crate::{Layout, Txn};
 
@@ -228,6 +228,7 @@ fn write_entry(
         path: rel,
         kind,
         mode,
+        sparse,
         reader,
     } = entry;
     let dest = staging.join(&rel);
@@ -252,7 +253,11 @@ fn write_entry(
                 .mode(mode)
                 .open(&dest)
                 .at(&dest)?;
-            copy_cancellable(reader, &mut out, cancel, &dest)?;
+            if sparse {
+                copy_sparse(reader, &mut out, cancel, &dest)?;
+            } else {
+                copy_cancellable(reader, &mut out, cancel, &dest)?;
+            }
             drop(out);
             fs::set_permissions(&dest, fs::Permissions::from_mode(mode)).at(&dest)?;
         }
@@ -287,14 +292,12 @@ fn unpack(
         cancel.check()?;
         let mut entry = entry.at(archive_path)?;
         let tar_kind = entry.header().entry_type();
-        if !matches!(
-            tar_kind,
-            EntryType::Directory
-                | EntryType::Regular
-                | EntryType::Continuous
-                | EntryType::Symlink
-                | EntryType::Link
-        ) {
+        if !is_tar_file(tar_kind)
+            && !matches!(
+                tar_kind,
+                EntryType::Directory | EntryType::Symlink | EntryType::Link
+            )
+        {
             if !matches!(
                 tar_kind,
                 EntryType::XGlobalHeader
@@ -335,6 +338,7 @@ fn unpack(
                 path: rel,
                 kind,
                 mode,
+                sparse: tar_kind.is_gnu_sparse(),
                 reader: &mut entry,
             },
             &LinkPolicy::Strict,

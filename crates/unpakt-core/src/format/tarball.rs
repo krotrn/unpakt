@@ -9,7 +9,7 @@ use super::tree::{
     Record, RecordKind, candidates, find_icon, has_source_marker, icon_ext, is_desktop_location,
     sort_candidates,
 };
-use super::{Confidence, FormatPlugin, open_tar};
+use super::{Confidence, FormatPlugin, is_tar_file, open_tar, refuse_pax_sparse};
 use crate::cancel::Cancel;
 use crate::desktop::DesktopEntry;
 use crate::error::{Error, Result};
@@ -217,7 +217,8 @@ fn scan(path: &Path, cancel: &Cancel) -> Result<Vec<Record>> {
                 RecordKind::Link
             }
             EntryType::Directory => RecordKind::Dir,
-            EntryType::Regular | EntryType::Continuous => {
+            ty if is_tar_file(ty) => {
+                refuse_pax_sparse(&mut entry)?;
                 let mode = entry.header().mode().map_err(bad_tar)?;
                 let mut head = Vec::with_capacity(4);
                 (&mut entry)
@@ -278,10 +279,7 @@ fn read_icon(archive_path: &Path, full: &Path, warnings: &mut Vec<String>) -> Re
     let bad_tar = |e: std::io::Error| Error::Parse(format!("invalid tar archive: {e}"));
     for entry in archive.entries().map_err(bad_tar)? {
         let mut entry = entry.map_err(bad_tar)?;
-        if !matches!(
-            entry.header().entry_type(),
-            EntryType::Regular | EntryType::Continuous
-        ) {
+        if !is_tar_file(entry.header().entry_type()) {
             continue;
         }
         let path = entry.path().map_err(bad_tar)?.into_owned();

@@ -973,3 +973,89 @@ mod package_gate {
         assert_eq!(plan.command.as_deref(), Some("discord"));
     }
 }
+
+#[test]
+fn sparse_files_in_a_tarball_are_installed_whole() {
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut data = [7u8; 512];
+    data[..ELF.len()].copy_from_slice(ELF);
+    let tarball = src.path().join("unpakt-fixture-sparse-1.0.tar");
+    let size = 64 * 1024 * 1024;
+    let tar = common::sparse_tar("top/bin/unpakt-fixture-sparse", &data, size);
+    std::fs::write(&tarball, tar).unwrap();
+
+    let mut engine = engine(root.path());
+    let plan = engine
+        .inspect(tarball.to_str().unwrap(), AddOpts::default())
+        .unwrap();
+    let id = engine.install(plan).unwrap().id;
+
+    let installed = engine
+        .layout()
+        .apps
+        .join(id)
+        .join("current/bin/unpakt-fixture-sparse");
+    let mut want = data.to_vec();
+    want.resize(size as usize, 0);
+    assert!(std::fs::read(&installed).unwrap() == want);
+    // A few bytes of archive must not be able to fill the disk.
+    let on_disk = std::os::unix::fs::MetadataExt::blocks(&std::fs::metadata(installed).unwrap());
+    assert!(on_disk * 512 < size / 8, "{on_disk} blocks");
+}
+
+#[test]
+fn a_pax_value_with_a_newline_does_not_block_the_install() {
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut builder = tar::Builder::new(Vec::new());
+    let xattr: [(&str, &[u8]); 1] = [("SCHILY.xattr.user.x", b"a\nb\n")];
+    builder.append_pax_extensions(xattr).unwrap();
+    let mut header = tar::Header::new_ustar();
+    header.set_mode(0o755);
+    header.set_size(ELF.len() as u64);
+    builder
+        .append_data(&mut header, "top/bin/unpakt-fixture-xattr", ELF)
+        .unwrap();
+    let tarball = src.path().join("unpakt-fixture-xattr-1.0.tar");
+    std::fs::write(&tarball, builder.into_inner().unwrap()).unwrap();
+
+    let mut engine = engine(root.path());
+    let plan = engine
+        .inspect(tarball.to_str().unwrap(), AddOpts::default())
+        .unwrap();
+    engine.install(plan).unwrap();
+}
+
+#[test]
+fn pax_sparse_files_are_refused_not_installed_garbled() {
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut builder = tar::Builder::new(Vec::new());
+    let mut add = |path: &str, sparse: bool| {
+        if sparse {
+            let keys: [(&str, &[u8]); 3] = [
+                ("GNU.sparse.major", b"1"),
+                ("GNU.sparse.minor", b"0"),
+                ("GNU.sparse.name", b"top/data.bin"),
+            ];
+            builder.append_pax_extensions(keys).unwrap();
+        }
+        let mut header = tar::Header::new_ustar();
+        header.set_mode(0o755);
+        header.set_size(ELF.len() as u64);
+        builder.append_data(&mut header, path, ELF).unwrap();
+    };
+    add("top/bin/unpakt-fixture-pax", false);
+    add("top/GNUSparseFile.0/data.bin", true);
+    let tarball = src.path().join("unpakt-fixture-pax-1.0.tar");
+    std::fs::write(&tarball, builder.into_inner().unwrap()).unwrap();
+
+    let err = engine(root.path())
+        .inspect(tarball.to_str().unwrap(), AddOpts::default())
+        .err();
+    assert!(
+        matches!(&err, Some(Error::Unsupported(m)) if m.contains("sparse") && m.contains("data.bin")),
+        "{err:?}"
+    );
+}

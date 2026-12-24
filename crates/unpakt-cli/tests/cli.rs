@@ -483,13 +483,37 @@ fn completion_scripts_cover_every_command() {
         let script = stdout(&out);
         assert!(script.contains(marker), "{shell}: {script}");
         for command in [
-            "add", "inspect", "list", "info", "update", "rollback", "remove", "doctor", "self",
+            "add", "search", "inspect", "list", "info", "update", "rollback", "remove", "doctor",
+            "self",
         ] {
             assert!(script.contains(command), "{shell} misses {command}");
         }
     }
     let data = tmp.path().join(".local/share/unpakt");
     assert!(!data.exists(), "completion must not create unpakt's data");
+}
+
+#[test]
+fn adding_a_bare_name_points_at_search() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = run(tmp.path(), &["add", "--yes", "obsidian"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("unpakt search obsidian"),
+        "{}",
+        stderr(&out)
+    );
+    let out = run(tmp.path(), &["add", "--yes", "gone.AppImage"]);
+    assert!(!stderr(&out).contains("unpakt search"), "{}", stderr(&out));
+}
+
+#[test]
+fn search_needs_a_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert_eq!(run(tmp.path(), &["search"]).status.code(), Some(2));
+    let out = run(tmp.path(), &["search", "&"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("name of an app"), "{}", stderr(&out));
 }
 
 #[test]

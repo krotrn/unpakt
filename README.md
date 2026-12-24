@@ -224,6 +224,20 @@ also knows `elvish` and `powershell`.
 
 ## Usage
 
+Find an app by name, without looking up its repository first:
+
+```sh
+unpakt search obsidian
+```
+
+It lists the ten best matches from the [AppImage catalogue](https://appimage.github.io)
+and GitHub and, in a terminal, asks which one to install; you still see what
+`add` would do before anything changes. In the desktop app, type the name into
+the box at the top. "has a Linux build" means the catalogue lists the app. Anyone
+can publish a repository under a well-known name, so check the owner. Only GitHub
+receives the words you search for; the catalogue is downloaded once a day and
+searched on your machine.
+
 Add an app from a GitHub repository. Give the full repository URL; unpakt
 installs the latest release and picks the asset that fits x86_64:
 

@@ -41,6 +41,13 @@ fn strip_extension<'a>(name: &'a str, extensions: &[&str]) -> &'a str {
         .map_or(name, |ext| &name[..name.len() - ext.len()])
 }
 
+/// Whether `name` ends like the file name of a package that unpakt reads.
+pub(crate) fn has_package_extension(name: &str) -> bool {
+    [EXTENSIONS, PACKAGE_EXTENSIONS]
+        .iter()
+        .any(|extensions| strip_extension(name, extensions) != name)
+}
+
 /// Splits a release file name into an app name and an optional version.
 pub fn parse_file_name(name: &str) -> (String, Option<String>) {
     let stem = strip_extension(name, EXTENSIONS);

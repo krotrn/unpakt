@@ -7,7 +7,9 @@ use std::time::Duration;
 use percent_encoding::percent_decode_str;
 use reqwest::StatusCode;
 use reqwest::blocking::{Client, Response};
-use reqwest::header::{AUTHORIZATION, ETAG, HeaderValue, LAST_MODIFIED};
+use reqwest::header::{
+    ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, ETAG, HeaderValue, LAST_MODIFIED,
+};
 use sha2::{Digest, Sha256};
 use url::Url;
 
@@ -15,13 +17,20 @@ use crate::cancel::Cancel;
 use crate::error::{Error, IoResultExt, Result};
 
 const GITHUB_API: &str = "https://api.github.com";
+const CATALOGUE: &str = "https://appimage.github.io/feed.json";
+/// The catalogue has about 4 MB; this only keeps a broken server from filling the memory.
+const MAX_CATALOGUE_BYTES: u64 = 64 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Upper bound for one whole request, body included (the blocking client has no per-read timeout).
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// Upper bound for a request that somebody is waiting for.
+const SOON_TIMEOUT: Duration = Duration::from_secs(20);
 
+#[derive(Clone)]
 pub struct Http {
     client: Client,
     github_api: String,
+    catalogue: String,
     token: Option<String>,
 }
 
@@ -69,6 +78,17 @@ fn bearer(token: &str) -> Result<HeaderValue> {
     Ok(value)
 }
 
+/// Whether GitHub refused because of too many requests, not for want of access.
+fn limit_used_up(resp: &Response) -> bool {
+    matches!(
+        resp.status(),
+        StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
+    ) && resp
+        .headers()
+        .get("x-ratelimit-remaining")
+        .is_some_and(|left| left == "0")
+}
+
 fn same_origin(a: &Url, b: &Url) -> bool {
     a.host_str() == b.host_str() && a.port_or_known_default() == b.port_or_known_default()
 }
@@ -88,8 +108,15 @@ impl Http {
         Ok(Http {
             client,
             github_api: github_api.trim_end_matches('/').to_string(),
+            catalogue: CATALOGUE.to_string(),
             token,
         })
+    }
+
+    /// Reads the app catalogue from `url` instead.
+    pub fn with_catalogue(mut self, url: &str) -> Http {
+        self.catalogue = url.to_string();
+        self
     }
 
     /// The default API, with the token taken from `GITHUB_TOKEN`, else `GH_TOKEN`.
@@ -105,11 +132,26 @@ impl Http {
         &self.github_api
     }
 
+    /// The JSON at `url`. A 404 answer is `Error::NotFound`.
     pub fn get_json<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T> {
+        self.get_json_within(url, TOTAL_TIMEOUT)
+    }
+
+    /// Like `get_json`, but gives up early, for when somebody waits for the answer.
+    pub fn get_json_soon<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T> {
+        self.get_json_within(url, SOON_TIMEOUT)
+    }
+
+    fn get_json_within<T: serde::de::DeserializeOwned>(
+        &self,
+        url: &str,
+        timeout: Duration,
+    ) -> Result<T> {
         let parsed = Url::parse(url).map_err(|e| http_err(url, e))?;
         let mut req = self
             .client
             .get(parsed.clone())
+            .timeout(timeout)
             .header("Accept", "application/vnd.github+json");
         if let (Some(token), Ok(api)) = (&self.token, Url::parse(&self.github_api))
             && same_origin(&parsed, &api)
@@ -118,10 +160,45 @@ impl Http {
         }
         let resp = req.send().map_err(|e| http_err(url, e))?;
         let status = resp.status();
+        if limit_used_up(&resp) {
+            return Err(Error::Http(
+                "GitHub's request limit is used up; try again later or set GITHUB_TOKEN".into(),
+            ));
+        }
+        if status == StatusCode::NOT_FOUND {
+            return Err(Error::NotFound(url.to_string()));
+        }
         if !status.is_success() {
             return Err(http_err(url, format!("status {status}")));
         }
         resp.json().map_err(|e| http_err(url, e))
+    }
+
+    /// The app catalogue as JSON. It is asked for compressed here only: the
+    /// client must not decompress downloads, whose exact bytes matter.
+    pub fn catalogue(&self) -> Result<Vec<u8>> {
+        let url = &self.catalogue;
+        let resp = self
+            .client
+            .get(url)
+            .timeout(SOON_TIMEOUT)
+            .header(ACCEPT_ENCODING, "gzip")
+            .send()
+            .map_err(|e| http_err(url, e))?;
+        if !resp.status().is_success() {
+            return Err(http_err(url, format!("status {}", resp.status())));
+        }
+        let compressed = header(&resp, CONTENT_ENCODING).is_some_and(|e| e == "gzip");
+        let body: Box<dyn Read> = if compressed {
+            Box::new(flate2::read::MultiGzDecoder::new(resp))
+        } else {
+            Box::new(resp)
+        };
+        let mut json = Vec::new();
+        body.take(MAX_CATALOGUE_BYTES)
+            .read_to_end(&mut json)
+            .map_err(|e| http_err(url, e))?;
+        Ok(json)
     }
 
     /// The ETag of `url`, else its Last-Modified, from a HEAD request. `None`

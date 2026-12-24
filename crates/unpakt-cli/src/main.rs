@@ -17,6 +17,7 @@ use unpakt_core::cancel::Cancel;
 use unpakt_core::engine::{AddOpts, Engine, NATIVE_BACKEND, NativeConsent, Route, UpdateOpts};
 use unpakt_core::model::{FormatKind, SourceKind};
 use unpakt_core::progress::Progress;
+use unpakt_core::search::{SearchHit, is_search};
 
 const EXIT_ERROR: u8 = 1;
 const EXIT_REFUSED: u8 = 2;
@@ -80,6 +81,15 @@ enum Command {
         /// Install into your user directory even when the system package manager could install it
         #[arg(long)]
         extract: bool,
+    },
+    /// Find an app by name and install the one you pick
+    #[command(
+        after_long_help = "Looks in the AppImage catalogue and on GitHub, which receives the words you search for."
+    )]
+    Search {
+        /// Name of the app, such as `obsidian`
+        #[arg(required = true, value_name = "NAME")]
+        name: Vec<String>,
     },
     /// Show what installing a package would do
     Inspect { input: String },
@@ -280,26 +290,23 @@ fn run(command: Command) -> Result<()> {
                 allow_risky,
                 extract,
             };
-            let mut plan = engine.inspect(&input, opts)?;
-            output::print_summary(&plan);
-            if let Some(error) = refusal_with_alternative(&plan) {
-                engine.discard(plan);
-                return Err(error.into());
+            install(&mut engine, &interrupt, &input, opts, yes)?;
+        }
+        Command::Search { name } => {
+            if let Some(hit) = search(&engine, &name.join(" "))? {
+                let opts = AddOpts {
+                    pattern: hit.pattern.clone(),
+                    ..AddOpts::default()
+                };
+                install(&mut engine, &interrupt, &hit.url(), opts, false).inspect_err(|e| {
+                    if e.is::<Error>() {
+                        note!(
+                            "to pass options for this app, use: {}",
+                            output::add_command(&hit)
+                        );
+                    }
+                })?;
             }
-            let native = plan.route() == Some(Route::Native);
-            let question = if native {
-                "Install system-wide?"
-            } else {
-                "Install?"
-            };
-            if !yes && let Err(e) = confirm_plan(question) {
-                engine.discard(plan);
-                return Err(e);
-            }
-            plan.native_consent = native;
-            let _armed = interrupt.arm();
-            let app = engine.install(plan)?;
-            say!("installed {} {}", app.id, app.current);
         }
         Command::Inspect { input } => {
             let plan = engine.inspect(&input, AddOpts::default())?;
@@ -388,6 +395,83 @@ fn run(command: Command) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Shows what installing `input` would do, asks unless `yes`, and installs it.
+fn install(
+    engine: &mut Engine,
+    interrupt: &Interrupt,
+    input: &str,
+    opts: AddOpts,
+    yes: bool,
+) -> Result<()> {
+    let mut plan = engine.inspect(input, opts).map_err(|e| match e {
+        Error::NotFound(m) if is_search(input) => Error::NotFound(format!(
+            "{m}; to find an app by name: unpakt search {input}"
+        )),
+        e => e,
+    })?;
+    output::print_summary(&plan);
+    if let Some(error) = refusal_with_alternative(&plan) {
+        engine.discard(plan);
+        return Err(error.into());
+    }
+    let native = plan.route() == Some(Route::Native);
+    let question = if native {
+        "Install system-wide?"
+    } else {
+        "Install?"
+    };
+    if !yes && let Err(e) = confirm_plan(question) {
+        engine.discard(plan);
+        return Err(e);
+    }
+    plan.native_consent = native;
+    let _armed = interrupt.arm();
+    let app = engine.install(plan)?;
+    say!("installed {} {}", app.id, app.current);
+    Ok(())
+}
+
+/// Shows the apps called `name` and asks for one. Returns it, or `None` when
+/// none was picked or nobody can be asked.
+fn search(engine: &Engine, name: &str) -> Result<Option<SearchHit>> {
+    let mut found = engine.search(name)?;
+    for problem in &found.problems {
+        note!("warning: {}", output::clean(problem));
+    }
+    if found.hits.is_empty() {
+        return Err(Error::NotFound(format!("no app called {name}")).into());
+    }
+    for line in output::search_lines(&found.hits) {
+        say!("{line}");
+    }
+    let last = found.hits.len();
+    let question = format!("Install which one? [1-{last}, Enter for none] ");
+    if !std::io::stdin().is_terminal()
+        || console::stdout_lost()
+        || console::ask(format_args!("{question}")).is_err()
+    {
+        note!("install one with: unpakt add https://github.com/<owner>/<name>");
+        return Ok(None);
+    }
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    Ok(picked(&line, last)?.map(|i| found.hits.swap_remove(i)))
+}
+
+/// The index that the answer `line` picks out of `count`.
+fn picked(line: &str, count: usize) -> Result<Option<usize>> {
+    match line.trim() {
+        "" => Ok(None),
+        answer => match answer.parse::<usize>() {
+            Ok(n) if (1..=count).contains(&n) => Ok(Some(n - 1)),
+            _ => anyhow::bail!(
+                "{} is not a number from 1 to {count}",
+                output::clean(answer)
+            ),
+        },
+    }
 }
 
 /// Generated from the command definition, so new commands and flags complete
@@ -624,6 +708,16 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_shown_number_picks_an_app() {
+        assert_eq!(picked("\n", 3).unwrap(), None);
+        assert_eq!(picked(" 1\n", 3).unwrap(), Some(0));
+        assert_eq!(picked("3", 3).unwrap(), Some(2));
+        for wrong in ["0", "4", "-1", "x", "1 2"] {
+            assert!(picked(wrong, 3).is_err(), "{wrong}");
+        }
+    }
 
     #[test]
     fn interrupted_update_stops_the_run() {

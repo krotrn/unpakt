@@ -10,6 +10,7 @@ use relm4::gtk::{self, gdk, gio, glib};
 use relm4::{Component, ComponentParts, ComponentSender, SimpleComponent, WorkerController};
 use unpakt_core::engine::InstallPlan;
 use unpakt_core::manifest::AppRecord;
+use unpakt_core::search::{SearchHit, is_search};
 
 use crate::apps::{self, BusyArea, Detail};
 use crate::review;
@@ -18,9 +19,16 @@ use crate::state::{
 };
 use crate::worker::{Cmd, EngineWorker, Event, Op};
 
+/// The label of the button beside the entry, while that has no link or path.
+const SEARCH: &str = "Search";
+
 #[derive(Debug)]
 pub enum Msg {
+    /// What was typed: a name to search for, a link or a path.
     Submit(String),
+    /// One of the apps a search found.
+    Pick(SearchHit),
+    CloseSearch,
     FileChosen(PathBuf),
     BrowseClicked,
     Confirm,
@@ -70,6 +78,7 @@ struct Ui {
     entry: gtk::Entry,
     inspect: gtk::Button,
     browse: gtk::Button,
+    found_slot: gtk::Box,
     list_slot: gtk::Box,
     busy: BusyArea,
 }
@@ -95,14 +104,22 @@ impl SimpleComponent for App {
             .forward(sender.input_sender(), Msg::Worker);
 
         let entry = gtk::Entry::builder()
-            .placeholder_text("Paste a release URL or a file path")
+            .placeholder_text("App name, link or file path")
             .hexpand(true)
             .build();
         entry.connect_activate({
             let sender = sender.clone();
             move |entry| sender.input(Msg::Submit(entry.text().into()))
         });
-        let inspect = gtk::Button::with_label("Inspect");
+        let inspect = gtk::Button::with_label(SEARCH);
+        entry.connect_changed({
+            let inspect = inspect.clone();
+            move |entry| {
+                let input = normalize_input(&entry.text());
+                let search = input.is_none_or(|input| is_search(&input));
+                inspect.set_label(if search { SEARCH } else { "Inspect" });
+            }
+        });
         inspect.add_css_class("suggested-action");
         inspect.connect_clicked({
             let sender = sender.clone();
@@ -121,6 +138,7 @@ impl SimpleComponent for App {
 
         let busy = BusyArea::new(&sender);
 
+        let found_slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let list_slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
 
         let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -131,6 +149,7 @@ impl SimpleComponent for App {
         content.append(&input_row);
         content.append(&browse);
         content.append(&busy.root);
+        content.append(&found_slot);
         content.append(&list_slot);
         let clamp = adw::Clamp::builder()
             .maximum_size(560)
@@ -208,6 +227,7 @@ impl SimpleComponent for App {
                 entry,
                 inspect,
                 browse,
+                found_slot,
                 list_slot,
                 busy,
             },
@@ -222,7 +242,23 @@ impl SimpleComponent for App {
 
     fn update(&mut self, msg: Msg, sender: ComponentSender<Self>) {
         match msg {
-            Msg::Submit(raw) => self.inspect(&raw),
+            Msg::Submit(raw) => {
+                if self.model.busy == Busy::Idle
+                    && let Some(input) = normalize_input(&raw)
+                {
+                    let cmd = self.model.submit(input);
+                    self.worker.emit(cmd);
+                }
+            }
+            Msg::Pick(hit) => {
+                if let Some(cmd) = self.model.pick(&hit) {
+                    self.worker.emit(cmd);
+                }
+            }
+            Msg::CloseSearch => {
+                self.model.found = None;
+                self.render_found(&sender);
+            }
             Msg::FileChosen(path) => self.inspect(&path.to_string_lossy()),
             Msg::BrowseClicked => {
                 let sender = sender.clone();
@@ -408,6 +444,17 @@ impl App {
         }
     }
 
+    /// Redraws the search results.
+    fn render_found(&self, sender: &ComponentSender<Self>) {
+        let slot = &self.ui.found_slot;
+        while let Some(child) = slot.first_child() {
+            slot.remove(&child);
+        }
+        if let Some(found) = &self.model.found {
+            slot.append(&apps::found(found, sender));
+        }
+    }
+
     /// Redraws the list and the open detail page from the current data.
     fn render_apps(&mut self, sender: &ComponentSender<Self>) {
         while let Some(child) = self.ui.list_slot.first_child() {
@@ -438,6 +485,7 @@ impl App {
             self.worker.emit(cmd);
         }
         match &event {
+            Event::Found(_) | Event::Installed(_) => self.render_found(sender),
             Event::Apps(apps) => {
                 self.apps = apps.clone();
                 self.render_apps(sender);
@@ -577,6 +625,7 @@ impl App {
         ui.entry.set_sensitive(idle);
         ui.inspect.set_sensitive(idle);
         ui.browse.set_sensitive(idle);
+        ui.found_slot.set_sensitive(idle);
         let close_requested = self.model.close_requested;
         ui.busy.show(&self.model.busy, close_requested);
         if let Some(detail) = &self.detail {

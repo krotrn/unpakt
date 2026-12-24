@@ -39,6 +39,7 @@ use crate::packagekit::journal::{NativeJournal, recover_native};
 use crate::packagekit::{PackageKit, Unavailable};
 use crate::progress::{Progress, ProgressFn};
 use crate::recover::{Recovered, done_journals, journals, recover};
+use crate::search::{self, SearchResults};
 use crate::select::choose;
 use crate::source::{for_kind, resolve};
 use crate::version::is_newer;
@@ -725,6 +726,12 @@ impl Engine {
     pub fn with_http(mut self, http: Http) -> Engine {
         self.http = http;
         self
+    }
+
+    /// Finds apps by name. A hit's `url` can be inspected like a
+    /// pasted link, together with its `pattern`.
+    pub fn search(&self, query: &str) -> Result<SearchResults> {
+        search::search(query, &self.http, &self.layout.cache, &self.cancel)
     }
 
     pub fn open_default() -> Result<Engine> {

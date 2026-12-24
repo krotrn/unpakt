@@ -7,6 +7,7 @@ use unpakt_core::compat::Verdict;
 use unpakt_core::engine::{AddOpts, InstallPlan, Route, UpdateInfo};
 use unpakt_core::manifest::AppRecord;
 use unpakt_core::progress::Progress;
+use unpakt_core::search::{SearchHit, SearchResults, is_search};
 
 use crate::worker::{Cmd, Event, Op};
 
@@ -190,6 +191,13 @@ impl Busy {
     }
 }
 
+/// The answer to a search.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub query: String,
+    pub results: SearchResults,
+}
+
 /// The window's state. The view sends the command returned by `start` and
 /// applies the `Effect` returned by `on_event`.
 #[derive(Debug, Default)]
@@ -198,6 +206,10 @@ pub struct Model {
     pub close_requested: bool,
     /// The updates found by the last check that still apply.
     pub updates: Vec<UpdateInfo>,
+    /// The search shown above the installed apps.
+    pub found: Option<Found>,
+    /// What the running search looks for.
+    searching: String,
     /// Cancels the running operation.
     cancel: Option<Cancel>,
     /// A change succeeded and its fresh list has not arrived yet.
@@ -251,6 +263,43 @@ impl Model {
         self.cancel = Some(cancel.clone());
         self.list_pending = false;
         cancel
+    }
+
+    /// Searches for `input` when it is a name, and inspects it otherwise. The
+    /// caller checks that nothing else is running.
+    pub fn submit(&mut self, input: String) -> Cmd {
+        if !is_search(&input) {
+            return self.inspect(input);
+        }
+        self.searching = input.clone();
+        let cancel = self.start(Op::Search);
+        Cmd::Search {
+            query: input,
+            cancel,
+        }
+    }
+
+    /// Starts inspecting an app that a search found.
+    pub fn pick(&mut self, hit: &SearchHit) -> Option<Cmd> {
+        let opts = AddOpts {
+            pattern: hit.pattern.clone(),
+            ..AddOpts::default()
+        };
+        self.idle().then(|| self.inspect_with(hit.url(), opts))
+    }
+
+    /// Keeps the shown search in step with `e`: installing an app ends it.
+    fn track_search(&mut self, e: &Event) {
+        match e {
+            Event::Found(results) => {
+                self.found = Some(Found {
+                    query: std::mem::take(&mut self.searching),
+                    results: results.clone(),
+                });
+            }
+            Event::Installed(_) => self.found = None,
+            _ => {}
+        }
     }
 
     /// Starts inspecting `input` and returns the command to send. The caller
@@ -335,6 +384,7 @@ impl Model {
     /// Applies one worker event to the state and says what the view must do.
     pub fn on_event(&mut self, e: &Event) -> Effect {
         self.track_updates(e);
+        self.track_search(e);
         if let Event::Progress(progress) = e {
             if let Busy::Working {
                 op,
@@ -540,6 +590,7 @@ impl Model {
 
 fn starting_label(op: Op) -> &'static str {
     match op {
+        Op::Search => "Searching…",
         Op::Inspect => "Inspecting…",
         Op::Install => "Installing…",
         Op::Check => "Checking for updates…",
@@ -581,6 +632,7 @@ fn without_command_body(reason: &str, command: &str) -> String {
 
 fn failure_title(op: Op) -> &'static str {
     match op {
+        Op::Search => "Could not search",
         Op::Inspect => "Could not read this input",
         Op::Install => "Could not install",
         Op::Check => "Could not check for updates",
@@ -1024,6 +1076,79 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_name_is_searched_and_anything_else_is_inspected() {
+        let mut m = Model::default();
+        assert!(matches!(
+            m.submit("obsidian".into()),
+            Cmd::Search { query, .. } if query == "obsidian"
+        ));
+        assert!(matches!(m.busy, Busy::Working { op: Op::Search, .. }));
+        assert!(m.busy.cancellable());
+        let link = "https://github.com/o/r";
+        assert!(matches!(
+            Model::default().submit(link.into()),
+            Cmd::Inspect { input, .. } if input == link
+        ));
+    }
+
+    #[test]
+    fn a_picked_app_is_inspected_as_that_app() {
+        let hit = SearchHit {
+            name: "Foo".into(),
+            description: String::new(),
+            repo: "o/r".into(),
+            stars: None,
+            listed: true,
+            pattern: Some("(?i)foo".into()),
+        };
+        let mut m = Model::default();
+        assert!(matches!(
+            m.pick(&hit),
+            Some(Cmd::Inspect { input, opts, .. })
+                if input == "https://github.com/o/r" && opts.pattern == hit.pattern
+        ));
+        assert!(m.pick(&hit).is_none(), "one at a time");
+    }
+
+    #[test]
+    fn a_search_stays_until_an_app_is_installed() {
+        let mut m = Model::default();
+        m.submit("foo".into());
+        assert_eq!(
+            m.on_event(&Event::Found(SearchResults::default())),
+            Effect::None
+        );
+        assert_eq!(m.busy, Busy::Idle);
+        assert_eq!(m.found.as_ref().unwrap().query, "foo");
+
+        // Failing to install one keeps the others to pick from.
+        m.start(Op::Install);
+        m.on_event(&Event::Failed {
+            op: Op::Install,
+            error: Error::Http("x".into()),
+        });
+        assert!(m.found.is_some());
+
+        m.start(Op::Install);
+        m.on_event(&Event::Installed(app("foo", "Foo", "1.0")));
+        assert!(m.found.is_none());
+    }
+
+    #[test]
+    fn a_failed_search_keeps_the_last_one() {
+        let mut m = Model::default();
+        m.submit("foo".into());
+        m.on_event(&Event::Found(SearchResults::default()));
+        m.submit("bar".into());
+        let effect = m.on_event(&Event::Failed {
+            op: Op::Search,
+            error: Error::Http("offline".into()),
+        });
+        assert!(matches!(effect, Effect::ShowError { title, .. } if title == "Could not search"));
+        assert_eq!(m.found.unwrap().query, "foo");
     }
 
     fn updated(id: &str, label: Option<&str>) -> Event {

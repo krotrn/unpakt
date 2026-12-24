@@ -1,6 +1,7 @@
 use unpakt_core::compat::Verdict;
 use unpakt_core::engine::{Check, InstallPlan, Route, UpdateInfo};
 use unpakt_core::manifest::{AppRecord, FileRecord, VersionRecord};
+use unpakt_core::search::SearchHit;
 
 use crate::console::say;
 
@@ -130,6 +131,35 @@ fn compat_lines(compat: Option<&Verdict>, native_hint: Option<&str>) -> Vec<Stri
     out
 }
 
+/// The command that installs `hit` and takes the options `search` has not.
+pub fn add_command(hit: &SearchHit) -> String {
+    match &hit.pattern {
+        Some(pattern) => format!("unpakt add {} --pattern '{pattern}'", hit.url()),
+        None => format!("unpakt add {}", hit.url()),
+    }
+}
+
+/// `text`, cut to about one line of a terminal.
+fn shortened(text: &str) -> String {
+    const MAX_CHARS: usize = 95;
+    match text.char_indices().nth(MAX_CHARS) {
+        Some((end, _)) => format!("{}…", text[..end].trim_end()),
+        None => text.to_string(),
+    }
+}
+
+/// The numbered hits of a search, best first.
+pub fn search_lines(hits: &[SearchHit]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, hit) in hits.iter().enumerate() {
+        out.push(format!("{:>2}. {}  ({})", i + 1, hit.name, hit.facts()));
+        if !hit.description.is_empty() {
+            out.push(format!("    {}", shortened(&hit.description)));
+        }
+    }
+    out.iter().map(|line| clean(line)).collect()
+}
+
 pub fn print_list(apps: &[AppRecord]) {
     for app in apps {
         say!(
@@ -176,9 +206,50 @@ pub fn print_updates(updates: &[UpdateInfo]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean, clean_lines, compat_lines, integration_lines, route_line, version_text};
-    use unpakt_core::compat::{Finding, Verdict};
-    use unpakt_core::engine::Route;
+    use super::*;
+    use unpakt_core::compat::Finding;
+
+    #[test]
+    fn search_hits_are_numbered_and_cannot_control_the_terminal() {
+        let hit = |name: &str, description: &str| SearchHit {
+            name: name.into(),
+            description: description.into(),
+            repo: "a/foo".into(),
+            stars: None,
+            listed: true,
+            pattern: None,
+        };
+        assert_eq!(
+            search_lines(&[hit("Foo", &"é".repeat(200))])[1],
+            format!("    {}…", "é".repeat(95))
+        );
+        assert_eq!(
+            search_lines(&[hit("Foo", "does \u{1b}[2J foo"), hit("Bar", "")]),
+            [
+                " 1. Foo  (a/foo · has a Linux build)",
+                "    does \u{FFFD}[2J foo",
+                " 2. Bar  (a/foo · has a Linux build)",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_hit_can_be_added_by_hand() {
+        let mut hit = SearchHit {
+            name: "Foo".into(),
+            description: String::new(),
+            repo: "a/foo".into(),
+            stars: None,
+            listed: true,
+            pattern: None,
+        };
+        assert_eq!(add_command(&hit), "unpakt add https://github.com/a/foo");
+        hit.pattern = Some("(?i)foo".into());
+        assert_eq!(
+            add_command(&hit),
+            "unpakt add https://github.com/a/foo --pattern '(?i)foo'"
+        );
+    }
 
     fn finding(tag: &'static str, detail: &str, note: bool) -> Finding {
         Finding {

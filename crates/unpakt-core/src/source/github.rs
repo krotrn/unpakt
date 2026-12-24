@@ -99,7 +99,12 @@ impl SourcePlugin for GithubSource {
         let (owner, repo) = parse(&cfg.location)
             .ok_or_else(|| Error::Parse(format!("{} is not a GitHub repo", cfg.location)))?;
         let url = format!("{}/repos/{owner}/{repo}/releases/latest", http.github_api());
-        let release: ApiRelease = http.get_json(&url)?;
+        let release: ApiRelease = http.get_json(&url).map_err(|e| match e {
+            Error::NotFound(_) => Error::NotFound(format!(
+                "{owner}/{repo} has no published release, or there is no such repository"
+            )),
+            e => e,
+        })?;
         Ok(Release {
             marker: Some(release.tag_name.clone()),
             version: Some(release.tag_name),

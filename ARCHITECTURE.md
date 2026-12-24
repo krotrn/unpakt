@@ -155,6 +155,19 @@ launcher, icon or bin directories. Anything unsafe, corrupt (other than a torn
 last line) or unrecoverable stops recovery with `Error::Refused` and leaves the
 file for the user. `unpakt doctor` reports journals that are still present.
 
+## Search
+
+`search.rs` (`Engine::search`) finds apps by name. It asks two sources at once:
+the AppImage catalogue, which knows what has a Linux build but not every app, and
+GitHub's repository search, which knows everything but not which repository is the
+app. Hits are merged by repository and ranked by how well the name matches, then
+listed apps first, then stars. One source failing is reported next to the other's
+hits. The catalogue is cached for a day in `catalogue.json`; an older copy is used
+when it cannot be downloaded. Queries are reduced to words, so they cannot carry
+GitHub's search operators, and a hit is always a `github.com` repository that goes
+through `inspect` like a pasted link. When the catalogue has several apps in one
+repository, the hit also carries the asset pattern that selects the picked one. `is_search` tells a name from a link or path.
+
 ## Desktop integration
 
 `integrate.rs` and `desktop.rs` create the launcher entry, icon and command.
@@ -227,9 +240,9 @@ flowchart LR
 ```
 
 The engine blocks, so `worker.rs` runs it on a relm4 `Worker` thread. The UI
-sends `Cmd` values (`Inspect`, `Install`, `Update`, `Rollback`, `Remove`, `List`,
-`CheckUpdates`, `Discard`) and gets `Event` values back (`Progress`, `Inspected`,
-`Installed`, `Apps`, `Updates`, `Failed`, and so on). Each long command carries a
+sends `Cmd` values (`Search`, `Inspect`, `Install`, `Update`, `Rollback`, `Remove`, `List`,
+`CheckUpdates`, `Discard`) and gets `Event` values back (`Progress`, `Found`,
+`Inspected`, `Installed`, `Apps`, `Updates`, `Failed`, and so on). Each long command carries a
 `Cancel`; the Cancel button sets it and the engine unwinds. After every
 successful mutation the worker sends a fresh app list. The model in `state.rs`
 is plain data (busy state, review rows, app rows) that is tested without GTK;

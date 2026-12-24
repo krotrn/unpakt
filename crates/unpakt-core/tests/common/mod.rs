@@ -657,6 +657,11 @@ struct ForgeState {
     etag: Option<String>,
     /// When set, HEAD answers with this ETag while GET still has the old one.
     head_etag: Option<String>,
+    /// Answers to `/search/repositories` and `/catalogue`; 503 when not set.
+    repositories: Option<serde_json::Value>,
+    catalogue: Option<serde_json::Value>,
+    /// Whether the API says that its request limit is used up.
+    rate_limited: bool,
     /// Path and `Authorization` header of every request received.
     seen: Vec<(String, Option<String>)>,
 }
@@ -745,6 +750,29 @@ impl MockForge {
         etag_of(bytes)
     }
 
+    /// The items `/search/repositories` finds, or `None` to fail.
+    pub fn set_repositories(&self, items: Option<serde_json::Value>) {
+        self.state.lock().unwrap().repositories =
+            items.map(|items| serde_json::json!({ "items": items }));
+    }
+
+    /// The apps in the catalogue at `/catalogue`, or `None` to fail.
+    pub fn set_catalogue(&self, items: Option<serde_json::Value>) {
+        self.state.lock().unwrap().catalogue =
+            items.map(|items| serde_json::json!({ "items": items }));
+    }
+
+    pub fn set_rate_limited(&self, on: bool) {
+        self.state.lock().unwrap().rate_limited = on;
+    }
+
+    /// The paths of all requests received that start with `prefix`.
+    pub fn requests(&self, prefix: &str) -> Vec<String> {
+        let state = self.state.lock().unwrap();
+        let paths = state.seen.iter().map(|(p, _)| p);
+        paths.filter(|p| p.starts_with(prefix)).cloned().collect()
+    }
+
     /// How many requests for exactly `path` have been received.
     pub fn request_count(&self, path: &str) -> usize {
         self.state
@@ -825,6 +853,27 @@ fn serve(
                 _ => "500 Internal Server Error",
             };
             (status, String::new(), Vec::new(), 0)
+        } else if state.rate_limited && !path.starts_with("/catalogue") {
+            (
+                "403 Forbidden",
+                "X-RateLimit-Remaining: 0\r\n".into(),
+                Vec::new(),
+                0,
+            )
+        } else if path.starts_with("/search/repositories?") || path == "/catalogue" {
+            let answer = if path == "/catalogue" {
+                &state.catalogue
+            } else {
+                &state.repositories
+            };
+            match answer {
+                Some(json) => {
+                    let body = serde_json::to_vec(json).unwrap();
+                    let len = body.len();
+                    ("200 OK", String::new(), body, len)
+                }
+                None => ("503 Service Unavailable", String::new(), Vec::new(), 0),
+            }
         } else if path == "/repos/o/r/releases/latest" {
             let assets: Vec<serde_json::Value> = state
                 .assets

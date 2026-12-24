@@ -18,6 +18,7 @@ pub mod packagekit;
 pub mod paths;
 pub mod progress;
 pub mod recover;
+pub mod search;
 pub mod select;
 pub mod source;
 pub mod txn;

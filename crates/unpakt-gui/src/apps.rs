@@ -8,7 +8,7 @@ use unpakt_core::engine::NATIVE_BACKEND;
 use unpakt_core::manifest::AppRecord;
 
 use crate::app::{App, Msg};
-use crate::state::{AppRow, Busy};
+use crate::state::{AppRow, Busy, Found};
 
 /// The label, progress bar and Cancel button shown while an operation runs.
 /// The root page and the detail page each own one.
@@ -92,6 +92,53 @@ pub fn list(rows: &[AppRow], sender: &ComponentSender<App>) -> gtk::Widget {
         item.connect_activated({
             let sender = sender.clone();
             move |_| sender.input(Msg::OpenApp(id.clone()))
+        });
+        group.add(&item);
+    }
+    group.upcast()
+}
+
+/// The apps a search found, each opening its review page.
+pub fn found(found: &Found, sender: &ComponentSender<App>) -> gtk::Widget {
+    let clear = gtk::Button::builder()
+        .icon_name("window-close-symbolic")
+        .tooltip_text("Close the search results")
+        .valign(gtk::Align::Center)
+        .build();
+    clear.add_css_class("flat");
+    clear.connect_clicked({
+        let sender = sender.clone();
+        move |_| sender.input(Msg::CloseSearch)
+    });
+    let query = gtk::glib::markup_escape_text(&found.query);
+    let group = adw::PreferencesGroup::builder()
+        .title(if found.results.hits.is_empty() {
+            format!("No apps found for “{query}”")
+        } else {
+            format!("Apps found for “{query}”")
+        })
+        .header_suffix(&clear)
+        .build();
+    if !found.results.problems.is_empty() {
+        let problems = found.results.problems.join("\n");
+        group.set_description(Some(&gtk::glib::markup_escape_text(&problems)));
+    }
+    for hit in &found.results.hits {
+        let item = adw::ActionRow::new();
+        item.set_use_markup(false);
+        item.set_title(&hit.name);
+        item.set_subtitle(&if hit.description.is_empty() {
+            hit.facts()
+        } else {
+            format!("{}\n{}", hit.facts(), hit.description)
+        });
+        item.set_subtitle_lines(3);
+        item.set_activatable(true);
+        item.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+        item.connect_activated({
+            let sender = sender.clone();
+            let hit = hit.clone();
+            move |_| sender.input(Msg::Pick(hit.clone()))
         });
         group.add(&item);
     }

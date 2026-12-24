@@ -6,10 +6,12 @@ use unpakt_core::cancel::Cancel;
 use unpakt_core::engine::{AddOpts, Engine, InstallPlan, NativeConsent, UpdateInfo, UpdateOpts};
 use unpakt_core::manifest::AppRecord;
 use unpakt_core::progress::Progress;
+use unpakt_core::search::SearchResults;
 
 /// The kind of command that failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Op {
+    Search,
     Inspect,
     Install,
     Check,
@@ -21,6 +23,10 @@ pub enum Op {
 
 #[derive(Debug)]
 pub enum Cmd {
+    Search {
+        query: String,
+        cancel: Cancel,
+    },
     Inspect {
         input: String,
         opts: AddOpts,
@@ -50,6 +56,7 @@ pub enum Cmd {
 #[derive(Debug)]
 pub enum Event {
     Progress(Progress),
+    Found(SearchResults),
     Inspected(Box<InstallPlan>),
     Installed(AppRecord),
     Apps(Vec<AppRecord>),
@@ -84,6 +91,7 @@ pub enum Event {
 impl Cmd {
     fn op(&self) -> Op {
         match self {
+            Cmd::Search { .. } => Op::Search,
             Cmd::Inspect { .. } | Cmd::Discard(_) => Op::Inspect,
             Cmd::Install { .. } => Op::Install,
             Cmd::List => Op::List,
@@ -100,6 +108,10 @@ impl Cmd {
 pub fn handle(engine: &mut Engine, cmd: Cmd, emit: &dyn Fn(Event)) {
     let op = cmd.op();
     let result: Result<(), Error> = match cmd {
+        Cmd::Search { query, cancel } => {
+            engine.set_cancel(cancel);
+            engine.search(&query).map(|found| emit(Event::Found(found)))
+        }
         Cmd::Inspect {
             input,
             opts,

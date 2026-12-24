@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Find apps by name: `unpakt search <name>` lists matches from the AppImage
+  catalogue and GitHub and installs the one you pick, and the desktop app searches
+  when you type a name instead of a link. An app without a published release, and
+  a used-up GitHub request limit, are now explained in words.
+
 ### Fixed
 
 - A full disk or a crash at the very start of a change no longer makes unpakt

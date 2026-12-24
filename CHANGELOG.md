@@ -13,6 +13,10 @@ All notable changes to this project are documented here. The format follows
 - Removing or updating an app that made read-only folders inside its own
   directory deletes them. Leftovers that still cannot be deleted no longer block
   other apps; `unpakt doctor` lists them and the next change tries again.
+- An app installed from a download URL is updated when the file is rebuilt under
+  the same version; the new build is labelled `<version>+<content hash>`. When
+  the server only changed its `ETag` or date, unpakt stops reporting an update.
+  A system-wide app is still updated only when the package version is newer.
 
 ## [0.3.0] - 2026-10-27
 

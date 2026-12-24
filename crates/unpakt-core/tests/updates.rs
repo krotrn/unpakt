@@ -396,6 +396,198 @@ fn direct_url_marker_change_triggers_update() {
     assert!(engine.check_updates(None).unwrap().updates.is_empty());
 }
 
+/// An AppImage served as `name`, whose program is `content`.
+fn publish_direct(forge: &MockForge, tmp: &Path, name: &str, content: &str) -> Vec<u8> {
+    let path = build_appimage(
+        tmp,
+        name,
+        &[
+            E::File("AppRun", content.as_bytes(), 0o755),
+            E::File("unpakt-fixture-upd.desktop", DESKTOP, 0o644),
+        ],
+    );
+    let bytes = std::fs::read(path).unwrap();
+    forge.publish("-", vec![(name.into(), bytes.clone())]);
+    bytes
+}
+
+#[test]
+fn direct_url_rebuilt_under_the_same_version_is_installed() {
+    let forge = MockForge::start();
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = engine(root.path(), &forge);
+    let name = "Unpakt-Fixture-Dir-1.2.AppImage";
+    publish_direct(&forge, src.path(), name, "one");
+    let plan = engine
+        .inspect(&forge.download_url(name), AddOpts::default())
+        .unwrap();
+    let id = engine.install(plan).unwrap().id;
+    assert_eq!(engine.get(&id).unwrap().0.current, "1.2");
+    let program = engine
+        .layout()
+        .apps
+        .join(&id)
+        .join("current")
+        .join(format!("{id}.AppImage"));
+
+    let second = publish_direct(&forge, src.path(), name, "two");
+    assert_eq!(engine.check_updates(None).unwrap().updates.len(), 1);
+    let label = engine.update(&id).unwrap().expect("the rebuild");
+    assert!(label.starts_with("1.2+"), "{label}");
+    assert_eq!(std::fs::read(&program).unwrap(), second);
+    assert!(engine.check_updates(None).unwrap().updates.is_empty());
+    assert_eq!(engine.update(&id).unwrap(), None);
+
+    // After a rollback the installed rebuild is switched to, not downloaded.
+    assert_eq!(engine.rollback(&id).unwrap(), "1.2");
+    let path = format!("/dl/{name}");
+    let before = forge.request_count(&path);
+    assert_eq!(engine.update(&id).unwrap(), Some(label.clone()));
+    assert_eq!(forge.request_count(&path), before + 1, "only a HEAD");
+    assert_eq!(std::fs::read(&program).unwrap(), second);
+    assert!(engine.check_updates(None).unwrap().updates.is_empty());
+
+    // The next rebuild is a new version, not the old `1.2`.
+    let third = publish_direct(&forge, src.path(), name, "three");
+    let next = engine.update(&id).unwrap().expect("another rebuild");
+    assert!(next.starts_with("1.2+") && next != label, "{next}");
+    assert_eq!(std::fs::read(&program).unwrap(), third);
+    assert_eq!(engine.get(&id).unwrap().1.len(), 3);
+
+    // With the plain `1.2` pruned, unchanged content is still no update.
+    publish_direct(&forge, src.path(), name, "four");
+    let last = engine.update(&id).unwrap().expect("a third rebuild");
+    let kept = engine.get(&id).unwrap().1;
+    assert!(kept.iter().all(|v| v.label != "1.2"), "{kept:?}");
+    assert_eq!(engine.update(&id).unwrap(), None);
+    assert_eq!(engine.get(&id).unwrap().0.current, last);
+}
+
+#[test]
+fn direct_url_that_gains_a_marker_is_not_assumed_unchanged() {
+    let forge = MockForge::start();
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = engine(root.path(), &forge);
+    let name = "Unpakt-Fixture-Late-1.2.AppImage";
+    publish_direct(&forge, src.path(), name, "one");
+    forge.set_head_status(405);
+    let plan = engine
+        .inspect(&forge.download_url(name), AddOpts::default())
+        .unwrap();
+    let id = engine.install(plan).unwrap().id;
+
+    publish_direct(&forge, src.path(), name, "two");
+    forge.clear_head_status();
+    let label = engine.update(&id).unwrap().expect("the rebuild");
+    assert!(label.starts_with("1.2+"), "{label}");
+    assert_eq!(engine.update(&id).unwrap(), None);
+}
+
+/// Installs `name` from its direct URL and returns the app id.
+fn install_direct(engine: &mut Engine, forge: &MockForge, name: &str) -> String {
+    let plan = engine
+        .inspect(&forge.download_url(name), AddOpts::default())
+        .unwrap();
+    engine.install(plan).unwrap().id
+}
+
+#[test]
+fn update_after_rolling_back_to_a_version_without_a_marker_switches_back() {
+    let forge = MockForge::start();
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = engine(root.path(), &forge);
+    let name = "Unpakt-Fixture-Nul-1.2.AppImage";
+    publish_direct(&forge, src.path(), name, "one");
+    let id = install_direct(&mut engine, &forge, name);
+    publish_direct(&forge, src.path(), name, "two");
+    let label = engine.update(&id).unwrap().expect("the rebuild");
+    let db = rusqlite::Connection::open(&engine.layout().db).unwrap();
+    db.execute("UPDATE versions SET marker = NULL WHERE label = '1.2'", [])
+        .unwrap();
+    drop(db);
+
+    assert_eq!(engine.rollback(&id).unwrap(), "1.2");
+    assert_eq!(engine.update(&id).unwrap(), Some(label));
+}
+
+#[test]
+fn direct_url_update_without_a_head_answer_keeps_a_marker() {
+    let forge = MockForge::start();
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = engine(root.path(), &forge);
+    let name = "Unpakt-Fixture-Head-1.2.AppImage";
+    publish_direct(&forge, src.path(), name, "one");
+    let id = install_direct(&mut engine, &forge, name);
+    publish_direct(&forge, src.path(), name, "two");
+    engine.update(&id).unwrap().expect("the rebuild");
+
+    publish_direct(&forge, src.path(), name, "three");
+    forge.set_head_status(500);
+    engine.update(&id).unwrap().expect("another rebuild");
+    forge.clear_head_status();
+    assert!(engine.check_updates(None).unwrap().updates.is_empty());
+    publish_direct(&forge, src.path(), name, "four");
+    assert_eq!(engine.check_updates(None).unwrap().updates.len(), 1);
+}
+
+#[test]
+fn direct_url_still_serving_the_old_file_stays_an_update() {
+    for name in [
+        "Unpakt-Fixture-Cdn.AppImage",
+        "Unpakt-Fixture-Cdn-1.2.AppImage",
+    ] {
+        let forge = MockForge::start();
+        let src = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let mut engine = engine(root.path(), &forge);
+        publish_direct(&forge, src.path(), name, "one");
+        let id = install_direct(&mut engine, &forge, name);
+
+        forge.set_head_etag(Some("new"));
+        assert_eq!(engine.update(&id).unwrap(), None, "{name}");
+        assert_eq!(engine.get(&id).unwrap().1.len(), 1, "{name}");
+        assert_eq!(engine.check_updates(None).unwrap().updates.len(), 1);
+
+        publish_direct(&forge, src.path(), name, "two");
+        forge.set_etag("new");
+        engine.update(&id).unwrap().expect("the new file");
+        assert!(engine.check_updates(None).unwrap().updates.is_empty());
+    }
+}
+
+#[test]
+fn direct_url_serving_the_same_content_under_a_new_marker_settles() {
+    for (name, installs) in [
+        ("Unpakt-Fixture-Same.AppImage", 1),
+        // Which content `1.2` holds is not recorded, so it is installed once more.
+        ("Unpakt-Fixture-Same-1.2.AppImage", 2),
+    ] {
+        let forge = MockForge::start();
+        let src = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let mut engine = engine(root.path(), &forge);
+        publish_direct(&forge, src.path(), name, "same");
+        let plan = engine
+            .inspect(&forge.download_url(name), AddOpts::default())
+            .unwrap();
+        let id = engine.install(plan).unwrap().id;
+        for etag in ["redeploy-1", "redeploy-2", "redeploy-3"] {
+            forge.set_etag(etag);
+            assert_eq!(engine.check_updates(None).unwrap().updates.len(), 1);
+            engine.update(&id).unwrap();
+            assert!(
+                engine.check_updates(None).unwrap().updates.is_empty(),
+                "{name} {etag}"
+            );
+        }
+        assert_eq!(engine.get(&id).unwrap().1.len(), installs, "{name}");
+    }
+}
+
 #[test]
 fn direct_url_without_marker_reports_nothing() {
     let forge = MockForge::start();

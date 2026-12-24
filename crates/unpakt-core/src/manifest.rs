@@ -444,6 +444,15 @@ impl Manifest {
         Ok(())
     }
 
+    /// Replaces the change marker recorded for an installed version.
+    pub fn set_marker(&mut self, id: &str, label: &str, marker: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE versions SET marker = ?3 WHERE app_id = ?1 AND label = ?2",
+            params![id, label, marker],
+        )?;
+        Ok(())
+    }
+
     pub fn set_option(&mut self, id: &str, key: &str, value: &str) -> Result<()> {
         let exists: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM apps WHERE id = ?1)",

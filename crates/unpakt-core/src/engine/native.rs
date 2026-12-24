@@ -180,7 +180,7 @@ impl Engine {
             extract: false,
             ..Default::default()
         };
-        let p = self.inspect(&app.source.location, add)?;
+        let mut p = self.inspect(&app.source.location, add)?;
         if p.backend != NATIVE_BACKEND {
             self.discard(p);
             return Err(Error::PackageKitUnavailable(format!(
@@ -188,8 +188,13 @@ impl Engine {
             )));
         }
         let _download = self.download_guard(&p.plan.artifact.path);
-        let label = p.plan.label.clone();
+        p.marker = p.marker.or_else(|| p.served_marker.clone());
+        if Self::still_serves_current(current, &p) {
+            return Ok(None);
+        }
+        let label = self.fetched_label(app, current, &release, &p)?;
         if label == current.label {
+            self.keep_marker(app, current, p.marker.as_deref())?;
             return Ok(None);
         }
         // The release that was just fetched may differ from the one checked
@@ -215,6 +220,13 @@ impl Engine {
         {
             let system_label = version_label(&installed.version);
             if system_label == current.label {
+                if app.source.kind == SourceKind::DirectUrl {
+                    tracing::warn!(
+                        "{id}: the file at its URL changed but is still version {}, which the system already has; not reinstalled",
+                        consent.version
+                    );
+                }
+                self.keep_marker(app, current, p.marker.as_deref())?;
                 return Ok(None);
             }
             let _locked = self.lock_unchanged(app)?;

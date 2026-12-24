@@ -901,6 +901,48 @@ fn native_update_asks_and_installs() {
 }
 
 #[test]
+fn native_direct_url_updates_settle() {
+    let forge = common::MockForge::start();
+    let root = tempfile::tempdir().unwrap();
+    let pk = hello_fake();
+    // The URL keeps its name while the package behind it changes.
+    let publish = |version: &str| {
+        let src = tempfile::tempdir().unwrap();
+        let deb = hello_deb_at(src.path(), version, None);
+        forge.publish(
+            "-",
+            vec![("hello-1.0.deb".into(), std::fs::read(&deb).unwrap())],
+        );
+    };
+    publish("1.0");
+    let mut engine =
+        native_engine(root.path(), &pk).with_http(Http::new(&forge.api_url(), None).unwrap());
+    let mut plan = engine
+        .inspect(&forge.download_url("hello-1.0.deb"), AddOpts::default())
+        .unwrap();
+    plan.native_consent = true;
+    engine.install(plan).unwrap();
+
+    // The same package under a new marker: nothing to install.
+    forge.set_etag("redeploy");
+    assert_eq!(engine.check_updates(None).unwrap().updates.len(), 1);
+    assert_eq!(update_yes(&mut engine).unwrap(), None);
+    assert!(engine.check_updates(None).unwrap().updates.is_empty());
+    assert_eq!(installs(&pk), 1);
+
+    // A newer package under the same URL.
+    publish("1.1");
+    forge.set_etag("rebuilt");
+    pk.0.lock().unwrap().next_install = PkPackage::parse("hello;1.1;amd64;local");
+    let label = update_yes(&mut engine).unwrap().expect("the new package");
+    assert_eq!(engine.get("hello").unwrap().0.current, label);
+    assert_eq!(current_version(&engine).as_deref(), Some("1.1"));
+    assert_eq!(installs(&pk), 2);
+    assert!(engine.check_updates(None).unwrap().updates.is_empty());
+    assert_clean(&engine);
+}
+
+#[test]
 fn native_update_without_confirm_needs_consent() {
     let forge = common::MockForge::start();
     let root = tempfile::tempdir().unwrap();

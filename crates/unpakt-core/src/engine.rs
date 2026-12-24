@@ -170,6 +170,9 @@ pub struct InstallPlan {
     pub plan: Plan,
     pub source: SourceCfg,
     pub marker: Option<String>,
+    /// The marker a direct URL sent along with the downloaded bytes. `marker`
+    /// comes from an earlier request, which a CDN may answer from another copy.
+    pub served_marker: Option<String>,
     pub backend: &'static str,
     pub want_desktop: bool,
     pub command: Option<String>,
@@ -617,6 +620,51 @@ impl Engine {
         })
     }
 
+    /// The label for the package `p` just fetched to update `app`. A direct URL
+    /// with a version in its file name yields that same label for every rebuild,
+    /// so a rebuild is told apart by its content.
+    fn fetched_label(
+        &self,
+        app: &AppRecord,
+        current: &VersionRecord,
+        release: &Release,
+        p: &InstallPlan,
+    ) -> Result<String> {
+        let label = &p.plan.label;
+        let named = app.source.kind == SourceKind::DirectUrl && release.version.is_some();
+        let rebuilt = (p.marker.is_some() && p.marker != current.marker)
+            || current.label.starts_with(&format!("{label}+"));
+        if !named || !rebuilt {
+            return Ok(label.clone());
+        }
+        let hash = sha256_prefix(&p.plan.artifact.path, &self.cancel)?;
+        Ok(version_label(&format!("{label}+{hash}")))
+    }
+
+    /// Whether a direct URL answered with a new marker but still sent the file
+    /// that is installed, as a CDN does until all its copies are replaced.
+    fn still_serves_current(current: &VersionRecord, p: &InstallPlan) -> bool {
+        p.served_marker.is_some() && p.served_marker == current.marker && p.marker != current.marker
+    }
+
+    /// Records that a direct URL now serves the installed content of `app` under
+    /// `marker`, so the next check does not report it again.
+    fn keep_marker(
+        &mut self,
+        app: &AppRecord,
+        current: &VersionRecord,
+        marker: Option<&str>,
+    ) -> Result<()> {
+        if app.source.kind != SourceKind::DirectUrl || marker == current.marker.as_deref() {
+            return Ok(());
+        }
+        let Some(marker) = marker else {
+            return Ok(());
+        };
+        let _locked = self.lock_unchanged(app)?;
+        self.manifest.set_marker(&app.id, &current.label, marker)
+    }
+
     pub fn with_http(mut self, http: Http) -> Engine {
         self.http = http;
         self
@@ -696,7 +744,8 @@ impl Engine {
 
     /// Downloads into a fresh directory under the cache, so equal file names
     /// from different URLs never collide. Downloads are not installed state.
-    fn download_asset(&self, url: &str) -> Result<PathBuf> {
+    /// Returns the file and the change marker sent with it.
+    fn download_asset(&self, url: &str) -> Result<(PathBuf, Option<String>)> {
         let root = self.layout.cache.join("downloads");
         std::fs::create_dir_all(&root).at(&root)?;
         Self::sweep_old_downloads(&root);
@@ -716,7 +765,7 @@ impl Engine {
         // At most one event per interval, plus the last chunk's.
         let mut last_emit: Option<Instant> = None;
         let mut pending: Option<(u64, Option<u64>)> = None;
-        let path = self
+        let download = self
             .http
             .download_with(url, &dir, &self.cancel, &mut |done, total| {
                 if last_emit.is_none_or(|t| t.elapsed() >= DOWNLOAD_EVENT_INTERVAL) {
@@ -730,13 +779,12 @@ impl Engine {
                 } else {
                     pending = Some((done, total));
                 }
-            })?
-            .path;
+            })?;
         if let Some((done, total)) = pending {
             self.emit(Progress::Downloading { file, done, total });
         }
         guard.keep();
-        Ok(path)
+        Ok((download.path, download.etag.or(download.last_modified)))
     }
 
     pub fn inspect(&self, input: &str, opts: AddOpts) -> Result<InstallPlan> {
@@ -755,9 +803,10 @@ impl Engine {
         }
         let release = plugin.latest(&source, &self.http)?;
         let asset = choose(&release.assets, &self.host, pattern.as_ref(), opts.format)?;
-        let canonical = match source.kind {
-            SourceKind::LocalFile => PathBuf::from(&asset.url),
-            _ => self.download_asset(&asset.url)?,
+        let (canonical, served_marker) = match source.kind {
+            SourceKind::LocalFile => (PathBuf::from(&asset.url), None),
+            SourceKind::Github => (self.download_asset(&asset.url)?.0, None),
+            SourceKind::DirectUrl => self.download_asset(&asset.url)?,
         };
         let download = self.download_guard(&canonical);
         let file_name = canonical
@@ -911,6 +960,7 @@ impl Engine {
             plan,
             source,
             marker: release.marker,
+            served_marker,
             backend: if native { NATIVE_BACKEND } else { backend.id() },
             want_desktop,
             command,
@@ -1115,13 +1165,18 @@ impl Engine {
         }
         // The release may already be installed (after a rollback): switch to
         // it instead of fetching it again.
-        if newer.is_some()
-            && let Some(version) = release.version.as_deref()
-        {
-            let label = version_label(version);
-            if let Some(target) = versions.iter().find(|v| v.label == label)
-                && label != current.label
+        if newer.is_some() {
+            // Every build behind a direct URL can carry the same version, so
+            // there the marker says which one it is.
+            let released = release.version.as_deref().map(version_label);
+            let installed = versions.iter().find(|v| match app.source.kind {
+                SourceKind::DirectUrl => v.marker.is_some() && v.marker == release.marker,
+                _ => Some(&v.label) == released.as_ref(),
+            });
+            if let Some(target) = installed
+                && target.label != current.label
             {
+                let label = target.label.clone();
                 let locked = self.lock_unchanged(&app)?;
                 let target = locked
                     .versions
@@ -1156,14 +1211,28 @@ impl Engine {
         };
         let mut p = self.inspect(&app.source.location, opts)?;
         let _download = self.download_guard(&p.plan.artifact.path);
-        let label = p.plan.label.clone();
+        // An update recorded without a marker would never be followed by another.
+        p.marker = p.marker.or_else(|| p.served_marker.clone());
+        if Self::still_serves_current(&current, &p) {
+            return Ok(None);
+        }
+        let label = self.fetched_label(&app, &current, &release, &p)?;
+        p.plan.label = label.clone();
+        if label == current.label {
+            self.keep_marker(&app, &current, p.marker.as_deref())?;
+            return Ok(None);
+        }
         if let Some(target) = versions.iter().find(|v| v.label == label) {
             let fetched = Release {
                 version: p.plan.payload.version.clone(),
                 marker: p.marker.clone(),
                 assets: Vec::new(),
             };
-            if label != current.label && newer_release(&app, &current, &fetched).is_some() {
+            // Content served by a direct URL is the latest, whatever was recorded
+            // about the version in use.
+            if app.source.kind == SourceKind::DirectUrl
+                || newer_release(&app, &current, &fetched).is_some()
+            {
                 let locked = self.lock_unchanged(&app)?;
                 let target = locked
                     .versions
@@ -1175,6 +1244,11 @@ impl Engine {
                         ))
                     })?;
                 self.activate(&app, target, &locked.files)?;
+                if app.source.kind == SourceKind::DirectUrl
+                    && let Some(marker) = &p.marker
+                {
+                    self.manifest.set_marker(id, &label, marker)?;
+                }
                 return Ok(Some(label));
             }
             return Ok(None);

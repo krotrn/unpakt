@@ -607,6 +607,10 @@ struct ForgeState {
     truncate: bool,
     /// When set, HEAD requests are answered with this status and no headers.
     head_status: Option<u16>,
+    /// When set, served as the ETag of every asset instead of its content hash.
+    etag: Option<String>,
+    /// When set, HEAD answers with this ETag while GET still has the old one.
+    head_etag: Option<String>,
     /// Path and `Authorization` header of every request received.
     seen: Vec<(String, Option<String>)>,
 }
@@ -671,6 +675,21 @@ impl MockForge {
 
     pub fn set_head_status(&self, status: u16) {
         self.state.lock().unwrap().head_status = Some(status);
+    }
+
+    /// Answers HEAD requests normally again.
+    pub fn clear_head_status(&self) {
+        self.state.lock().unwrap().head_status = None;
+    }
+
+    /// Serves `etag` for unchanged content, as a server does after a redeploy.
+    pub fn set_etag(&self, etag: &str) {
+        self.state.lock().unwrap().etag = Some(format!("\"{etag}\""));
+    }
+
+    /// Answers HEAD with `etag` only, like a CDN whose edges are out of step.
+    pub fn set_head_etag(&self, etag: Option<&str>) {
+        self.state.lock().unwrap().head_etag = etag.map(|e| format!("\"{e}\""));
     }
 
     /// The quoted ETag served for the asset `name`.
@@ -789,7 +808,12 @@ fn serve(
                 "200 OK",
                 format!(
                     "ETag: {}\r\nLast-Modified: Sat, 01 Jan 2000 00:00:00 GMT\r\n",
-                    etag_of(bytes)
+                    state
+                        .head_etag
+                        .clone()
+                        .filter(|_| head)
+                        .or_else(|| state.etag.clone())
+                        .unwrap_or_else(|| etag_of(bytes))
                 ),
                 bytes.clone(),
                 claimed,

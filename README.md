@@ -508,8 +508,10 @@ removes the apps as well.
 
 **How does `update` know there is a new version?** For a GitHub repo it
 compares the latest release tag with the installed one. For a download URL it
-compares the server's `ETag` or `Last-Modified` header. Apps installed from a
-local file cannot be updated.
+compares the server's `ETag` or `Last-Modified` header; a file rebuilt under the
+same version is installed as `<version>+<content hash>`. System-wide apps are
+updated only when the package version is newer. Apps installed from a local file
+cannot be updated.
 
 ## Compared with other tools
 

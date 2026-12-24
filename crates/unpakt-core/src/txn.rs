@@ -26,10 +26,36 @@ fn exists_nofollow(p: &Path) -> bool {
 /// Removes a file, symlink (as a link) or directory tree without following links.
 fn remove_any(p: &Path) -> std::io::Result<()> {
     let meta = fs::symlink_metadata(p)?;
-    if meta.file_type().is_dir() {
-        fs::remove_dir_all(p)
-    } else {
-        fs::remove_file(p)
+    if !meta.file_type().is_dir() {
+        return fs::remove_file(p);
+    }
+    match fs::remove_dir_all(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            make_dirs_writable(p);
+            fs::remove_dir_all(p)
+        }
+        other => other,
+    }
+}
+
+/// Lets the owner empty `root` and every directory below it; an app can leave
+/// read-only ones behind. Links are not followed. A directory that cannot be
+/// changed is skipped, and the removal then reports it.
+fn make_dirs_writable(root: &Path) {
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        if let Ok(meta) = fs::symlink_metadata(&dir) {
+            let mode = meta.permissions().mode() | 0o700;
+            let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(mode));
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                pending.push(entry.path());
+            }
+        }
     }
 }
 

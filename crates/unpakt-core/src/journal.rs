@@ -98,6 +98,21 @@ pub(crate) fn write_new(dir: &Path, path: &Path, bytes: &[u8]) -> Result<File> {
     Ok(file)
 }
 
+/// Sets the journal of a finished operation aside as `<name>.done`, durably.
+/// Only its leftovers still matter: the app may change from here on, so it
+/// must never again be judged against the manifest and undone.
+pub(crate) fn set_done(path: &Path) -> Result<()> {
+    let mut done = path.with_extension("done");
+    let mut n = 0;
+    while fs::symlink_metadata(&done).is_ok() {
+        n += 1;
+        done = path.with_extension(format!("{n}.done"));
+    }
+    fs::rename(path, &done).at(path)?;
+    let dir = path.parent().unwrap_or(Path::new("."));
+    File::open(dir).and_then(|d| d.sync_all()).at(dir)
+}
+
 fn line<T: Serialize>(value: &T) -> Result<String> {
     let mut s = serde_json::to_string(value).map_err(|e| Error::Parse(e.to_string()))?;
     s.push('\n');

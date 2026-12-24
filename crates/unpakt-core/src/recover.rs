@@ -2,8 +2,10 @@
 //!
 //! Each unfinished operation has a journal in `<data>/journal/`. If the
 //! manifest already shows the operation's outcome, it committed and only its
-//! backups are left to purge. Otherwise its recorded steps are undone. Anything
-//! that cannot be done safely stops recovery and leaves the journal in place.
+//! backups are left to purge; a journal whose backups cannot be deleted is set
+//! aside as `.done` and retried on every later run, without blocking anything.
+//! Otherwise its recorded steps are undone. An undo that cannot be done safely
+//! stops recovery and leaves the journal in place.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -24,8 +26,17 @@ pub struct Recovered {
     pub native: usize,
 }
 
-/// The journal files in `dir`, sorted by name.
+/// The journals of unfinished operations in `dir`, sorted by name.
 pub(crate) fn journals(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    files_with_extension(dir, "jsonl")
+}
+
+/// The journals in `dir` of finished operations that left files behind.
+pub(crate) fn done_journals(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    files_with_extension(dir, "done")
+}
+
+fn files_with_extension(dir: &Path, ext: &str) -> std::io::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -34,7 +45,7 @@ pub(crate) fn journals(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     };
     for entry in entries {
         let path = entry?.path();
-        if path.extension().is_some_and(|e| e == "jsonl") {
+        if path.extension().is_some_and(|e| e == ext) {
             found.push(path);
         }
     }
@@ -72,12 +83,11 @@ pub fn recover(_lock: &WriteLock, layout: &Layout, manifest: &Manifest) -> Resul
             Expect::Absent => manifest.get(&intent.app)?.is_none(),
         };
         if committed {
-            if !purge(&steps) {
-                return Err(refuse(
-                    "cleaning up after the finished operation failed".into(),
-                ));
-            }
             out.finished += 1;
+            if !purge(&steps) {
+                journal::set_done(&path).map_err(|e| refuse(e.to_string()))?;
+                continue;
+            }
         } else {
             for step in steps.iter().rev() {
                 undo_step(step).map_err(|e| refuse(format!("undo failed ({step:?}): {e}")))?;
@@ -92,7 +102,36 @@ pub fn recover(_lock: &WriteLock, layout: &Layout, manifest: &Manifest) -> Resul
             path.display()
         );
     }
+    clean_leftovers(layout, &dir);
     Ok(out)
+}
+
+/// Tries again to delete what finished operations left behind. Failing is
+/// harmless, so it only warns.
+fn clean_leftovers(layout: &Layout, dir: &Path) {
+    let files = done_journals(dir).unwrap_or_else(|e| {
+        tracing::warn!("cannot read {}: {e}", dir.display());
+        Vec::new()
+    });
+    for path in files {
+        let cleaned = match journal::read(&path) {
+            Ok(Some((_, steps))) => match check_paths(layout, &steps) {
+                Ok(()) => purge(&steps),
+                Err(e) => {
+                    tracing::warn!("ignoring {}: {e}", path.display());
+                    false
+                }
+            },
+            Ok(None) => true,
+            Err(e) => {
+                tracing::warn!("ignoring {}: {e}", path.display());
+                false
+            }
+        };
+        if cleaned && let Err(e) = fs::remove_file(&path) {
+            tracing::warn!("cannot delete {}: {e}", path.display());
+        }
+    }
 }
 
 /// Every path must be absolute, free of `..`, and lie in a location unpakt

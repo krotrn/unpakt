@@ -591,6 +591,74 @@ fn crash_during_backup_purge_is_finished() {
 }
 
 #[test]
+fn read_only_dir_an_app_made_is_removed_with_it() {
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = engine(root.path());
+    let id = install_local(&mut engine, src.path());
+    let layout = engine.layout().clone();
+    let cache = layout.apps.join(&id).join("current/cache/deep");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("x"), b"x").unwrap();
+    set_mode(&cache, 0o555);
+    set_mode(cache.parent().unwrap(), 0o000);
+
+    engine.remove(&id).unwrap();
+    assert!(journal_files(&layout).is_empty());
+    assert!(!tree_snapshot(root.path()).keys().any(|p| {
+        p.components()
+            .any(|c| c.as_os_str().to_string_lossy().starts_with(".unpakt-"))
+    }));
+}
+
+#[test]
+fn leftovers_of_a_finished_operation_do_not_block_others() {
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = engine(root.path());
+    let layout = engine.layout().clone();
+    let id = "unpakt-fixture-con";
+    let old = layout.apps.join(id);
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("old"), b"old").unwrap();
+
+    // A removal that committed, but whose trash cannot be deleted.
+    let mut txn = Txn::journaled(
+        Cancel::new(),
+        &journal_dir(&layout),
+        Intent {
+            app: id.into(),
+            expect: Expect::Absent,
+        },
+    )
+    .unwrap();
+    txn.remove_dir_all(&old).unwrap();
+    set_mode(&layout.apps, 0o555);
+    txn.commit();
+    let first = engine.recover();
+    let second = engine.recover();
+    let check = engine.doctor().into_iter().find(|c| c.name == "journal");
+    set_mode(&layout.apps, 0o755);
+
+    assert_eq!(first.unwrap().finished, 1);
+    assert_eq!(second.unwrap(), Recovered::default());
+    let check = check.unwrap();
+    assert!(
+        !check.ok && check.detail.contains("could not be deleted"),
+        "{check:?}"
+    );
+
+    // Installing the app again must not make the finished removal look
+    // interrupted, which would put the old files back.
+    assert_eq!(install_local(&mut engine, src.path()), id);
+    engine.recover().unwrap();
+    assert!(old.join("current").exists());
+    assert!(!old.join("old").exists());
+    assert_eq!(std::fs::read_dir(journal_dir(&layout)).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(&layout.apps).unwrap().count(), 1);
+}
+
+#[test]
 fn interrupted_install_leaves_no_journal() {
     let src = tempfile::tempdir().unwrap();
     let root = tempfile::tempdir().unwrap();

@@ -34,7 +34,7 @@ use crate::packagekit::dbus::Dbus;
 use crate::packagekit::journal::{NativeJournal, recover_native};
 use crate::packagekit::{PackageKit, Unavailable};
 use crate::progress::{Progress, ProgressFn};
-use crate::recover::{Recovered, journals, recover};
+use crate::recover::{Recovered, done_journals, journals, recover};
 use crate::select::choose;
 use crate::source::{for_kind, resolve};
 use crate::version::is_newer;
@@ -1513,6 +1513,15 @@ impl Engine {
                 ));
             }
             Err(e) => problems.push(format!("cannot read the journal directory: {e}")),
+        }
+        if let Ok(files) = done_journals(&self.layout.data.join("journal"))
+            && !files.is_empty()
+        {
+            let list: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
+            problems.push(format!(
+                "leftovers of finished operations could not be deleted; they are listed in {} and tried again on the next change",
+                list.join(", ")
+            ));
         }
         match NativeJournal::pending(&self.layout.data.join("native")) {
             Ok(pending) if pending.is_empty() => {}

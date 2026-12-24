@@ -10,6 +10,9 @@ All notable changes to this project are documented here. The format follows
 
 - A full disk or a crash at the very start of a change no longer makes unpakt
   refuse every later change until a journal file is deleted by hand.
+- Removing or updating an app that made read-only folders inside its own
+  directory deletes them. Leftovers that still cannot be deleted no longer block
+  other apps; `unpakt doctor` lists them and the next change tries again.
 
 ## [0.3.0] - 2026-10-27
 

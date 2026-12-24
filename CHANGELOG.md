@@ -17,6 +17,8 @@ All notable changes to this project are documented here. The format follows
   the same version; the new build is labelled `<version>+<content hash>`. When
   the server only changed its `ETag` or date, unpakt stops reporting an update.
   A system-wide app is still updated only when the package version is newer.
+- Release assets named for macOS or Windows (`mac`, `win`), source archives and
+  debug symbols are no longer picked over the Linux app.
 
 ## [0.3.0] - 2026-10-27
 

@@ -29,6 +29,25 @@ const OTHER_OS_TOKENS: [&str; 9] = [
     "windows", "win32", "win64", "darwin", "macos", "osx", "apple", "android", "freebsd",
 ];
 
+/// Short names of other systems. They can also be part of an app's name, so they
+/// only rank an asset last.
+const MAYBE_OTHER_OS_TOKENS: [&str; 3] = ["mac", "macosx", "win"];
+
+/// Source code and debug symbols, published next to the app itself.
+const NOT_THE_APP_TOKENS: [&str; 8] = [
+    "src",
+    "source",
+    "sources",
+    "debug",
+    "debuginfo",
+    "debugsource",
+    "dbg",
+    "dbgsym",
+];
+
+/// Puts an asset behind every one that is not doubtful.
+const DOUBTFUL_PENALTY: i32 = 100;
+
 const OTHER_ARCH_TOKENS: &[&str] = &[
     "i386",
     "i586",
@@ -81,12 +100,26 @@ pub fn asset_format(name: &str) -> Option<FormatKind> {
 
 /// Scores an asset name for `host`, or returns `None` when the name must be rejected.
 /// Rejected names are checksums, other OSes or architectures, unrecognized formats,
-/// formats other than `format`, and names that do not match `pattern`.
+/// formats other than `format`, and names that do not match `pattern`. Names that
+/// look like another system's build, source code or debug symbols score below
+/// all others, but are not rejected: the words may belong to the app's name.
 pub fn score_asset(
     name: &str,
     host: &Host,
     pattern: Option<&Regex>,
     format: Option<FormatKind>,
+) -> Option<i32> {
+    score_among(name, host, pattern, format, &[])
+}
+
+/// Like [`score_asset`], ignoring doubtful words in `shared`: those are in the
+/// name of every asset of the release, so they belong to the app's name.
+fn score_among(
+    name: &str,
+    host: &Host,
+    pattern: Option<&Regex>,
+    format: Option<FormatKind>,
+    shared: &[&str],
 ) -> Option<i32> {
     if pattern.is_some_and(|re| !re.is_match(name)) {
         return None;
@@ -127,8 +160,19 @@ pub fn score_asset(
     {
         score += 40;
     }
-    if !is_package && tokens.iter().any(|t| t == "linux") {
+    let linux = tokens.iter().any(|t| t == "linux");
+    let doubtful = |list: &[&str]| {
+        tokens
+            .iter()
+            .any(|t| list.contains(&t.as_str()) && !shared.contains(&t.as_str()))
+    };
+    if !is_package && linux {
         score += 10;
+    }
+    // Every other format exists on Linux only.
+    let other_os = kind == FormatKind::Tarball && !linux && doubtful(&MAYBE_OTHER_OS_TOKENS);
+    if other_os || doubtful(&NOT_THE_APP_TOKENS) {
+        score -= DOUBTFUL_PENALTY;
     }
     Some(score)
 }
@@ -140,9 +184,19 @@ pub fn choose<'a>(
     pattern: Option<&Regex>,
     format: Option<FormatKind>,
 ) -> Result<&'a Asset> {
+    let names: Vec<Vec<String>> = assets
+        .iter()
+        .filter(|a| asset_format(&a.name).is_some())
+        .map(|a| tokens(&a.name.to_ascii_lowercase()))
+        .collect();
+    let shared: Vec<&str> = MAYBE_OTHER_OS_TOKENS
+        .into_iter()
+        .chain(NOT_THE_APP_TOKENS)
+        .filter(|word| names.iter().all(|n| n.iter().any(|t| t == word)))
+        .collect();
     let mut best: Option<(i32, &Asset)> = None;
     for asset in assets {
-        let Some(score) = score_asset(&asset.name, host, pattern, format) else {
+        let Some(score) = score_among(&asset.name, host, pattern, format, &shared) else {
             continue;
         };
         if best.is_none_or(|(top, _)| score > top) {
@@ -445,5 +499,43 @@ mod tests {
             Some(60)
         );
         assert_eq!(score_asset("app-ax64b.tar.gz", &host, None, None), Some(20));
+    }
+
+    #[test]
+    fn builds_for_other_systems_and_non_apps_come_last() {
+        let host = host_of("ubuntu");
+        for (names, wanted) in [
+            (["App-1.0-mac-x64.tar.gz", "App-1.0.AppImage"], 1),
+            (["app-win-x64.tar.gz", "app-linux.tar.gz"], 1),
+            (["app-macosx-x64.tar.gz", "app_1.0_amd64.deb"], 1),
+            (["app-1.0-src.tar.gz", "app_1.0_amd64.deb"], 1),
+            (["app-1.0-source.tar.gz", "app-1.0-1.x86_64.rpm"], 1),
+            (["App-1.0-x86_64-debug.tar.gz", "App-1.0.AppImage"], 1),
+            (["app-dbgsym_1.0_amd64.deb", "app_1.0_amd64.deb"], 1),
+            (["app-debuginfo-1.0.x86_64.rpm", "app-1.0.x86_64.rpm"], 1),
+            // `mac` and `win` can be part of a name; `linux` settles it.
+            (["mac-tool-linux-x64.tar.gz", "mac-tool.tar.gz"], 0),
+            (["win-tool-x86_64.AppImage", "win-tool.tar.gz"], 0),
+            // A word every asset has belongs to the app's name.
+            (["win-tool-x86_64.tar.gz", "win-tool_1.0.x86_64.rpm"], 0),
+            (["debug-tool-x86_64.tar.gz", "debug-tool-src.tar.gz"], 0),
+        ] {
+            let list = assets(&names);
+            let picked = choose(&list, &host, None, None).unwrap();
+            assert_eq!(picked.name, names[wanted], "{names:?}");
+        }
+    }
+
+    #[test]
+    fn a_doubtful_name_is_still_chosen_when_it_is_the_only_one() {
+        // A file or URL the user names goes through the same selection.
+        for name in [
+            "mac-tool-1.0.tar.gz",
+            "win-tool.tar.gz",
+            "debug-tool.tar.gz",
+        ] {
+            let list = assets(&[name]);
+            assert_eq!(choose(&list, &x86_host(), None, None).unwrap().name, name);
+        }
     }
 }

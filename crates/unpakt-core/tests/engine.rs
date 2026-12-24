@@ -1261,7 +1261,9 @@ fn hiding_a_system_command_is_shown_in_the_plan() {
 
 #[test]
 fn a_package_cannot_take_a_sensitive_command_by_itself() {
-    for command in ["sudo", "su", "doas", "pkexec", "ssh", "passwd", "login"] {
+    for command in [
+        "sudo", "su", "doas", "pkexec", "ssh", "passwd", "login", "sftp", "gpg2", "pinentry",
+    ] {
         let src = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
         // Refused whether or not this machine has the command.

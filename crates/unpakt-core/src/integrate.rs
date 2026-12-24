@@ -90,16 +90,26 @@ pub fn find_hidden(command: &str, path_var: &OsStr, own_bin: &Path) -> Option<Pa
 const SENSITIVE_COMMANDS: &[&str] = &[
     "sudo",
     "sudoedit",
+    "visudo",
     "su",
     "doas",
     "run0",
     "pkexec",
     "login",
     "passwd",
+    "chsh",
+    "kinit",
     "ssh",
     "ssh-add",
+    "ssh-agent",
+    "ssh-copy-id",
     "ssh-keygen",
+    "scp",
+    "sftp",
     "gpg",
+    "gpg2",
+    "gpg-agent",
+    "pinentry",
 ];
 
 pub fn is_sensitive_command(command: &str) -> bool {

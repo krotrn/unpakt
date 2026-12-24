@@ -339,7 +339,10 @@ fn extract_skips_pax_global_header_with_strip_prefix() {
 }
 
 mod packages {
-    use super::common::{E, RpmTags, build_elf, build_rpm, electron_like, host_rpm_arch};
+    use super::common::{
+        E, RpmTags, build_deb, build_elf, build_rpm, electron_like, host_package_arch,
+        host_rpm_arch,
+    };
     use super::{layout, plan_for};
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
@@ -427,6 +430,39 @@ mod packages {
             },
             &data,
         )
+    }
+
+    #[test]
+    fn package_hard_link_to_a_symlink_points_at_the_same_file() {
+        let src = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let elf = build_elf(&["libc.so.6"], None, &[], &[]);
+        let control = format!(
+            "Package: foo\nVersion: 1.0\nArchitecture: {}\nMaintainer: t <t@example.org>\n",
+            host_package_arch()
+        );
+        let deb = build_deb(
+            src.path(),
+            "foo_1.0.deb",
+            &control,
+            &[],
+            &[
+                E::File("opt/Foo/foo", &elf, 0o755),
+                E::Link("usr/share/a/link", "/opt/Foo/foo"),
+                E::Hard("usr/lib/x/y/deeper", "usr/share/a/link"),
+                E::Hard("usr/bin/foo", "usr/share/a/link"),
+                E::Link("usr/share/gone", "/usr/lib/libsystem.so"),
+                E::Hard("usr/bin/gone", "usr/share/gone"),
+            ],
+        );
+        let (_, done) = install(root.path(), deb).unwrap();
+        let dir = &done.version_dir;
+        let real = dir.join("opt/Foo/foo").canonicalize().unwrap();
+        for link in ["usr/share/a/link", "usr/lib/x/y/deeper", "usr/bin/foo"] {
+            assert_eq!(dir.join(link).canonicalize().unwrap(), real, "{link}");
+        }
+        // Skipped like the link it is another name of.
+        assert!(std::fs::symlink_metadata(dir.join("usr/bin/gone")).is_err());
     }
 
     #[test]

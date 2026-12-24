@@ -272,6 +272,13 @@ fn write_entry(
         }
         StreamKind::Symlink(target) => write_symlink(staging, &rel, &target, links)?,
         StreamKind::HardLink(source_rel) => {
+            // The target as the package has it: the link made for the first name
+            // may have been rewritten for its folder, or skipped.
+            if let LinkPolicy::Rebase(index) = links
+                && let Some(target) = index.links.get(&source_rel)
+            {
+                return write_symlink(staging, &rel, target, links);
+            }
             if let Some(target) = hard_linked_symlink(staging, &source_rel)? {
                 // The same target may leave the tree when read from here, so
                 // it is checked again.

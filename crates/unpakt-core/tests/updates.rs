@@ -1258,3 +1258,89 @@ fn update_and_rollback_leave_a_command_the_user_replaced() {
             .starts_with(layout.apps.join(&id))
     );
 }
+
+/// Installs a local tarball app `other` whose command is `command`.
+fn install_other(engine: &mut Engine, src: &Path, command: &str, force: bool) -> Result<(), Error> {
+    let tarball = build_tarball(
+        src,
+        "unpakt-fixture-other-1.0.tar.gz",
+        Comp::Gz,
+        &[E::File("other/bin/other", b"\x7fELF-other", 0o755)],
+    );
+    let opts = AddOpts {
+        id: Some("other".into()),
+        command: Some(command.into()),
+        force,
+        ..AddOpts::default()
+    };
+    let plan = engine.inspect(tarball.to_str().unwrap(), opts).unwrap();
+    engine.install(plan).map(|_| ())
+}
+
+#[test]
+fn a_command_of_another_app_is_named_and_can_be_taken_over() {
+    let forge = MockForge::start();
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = engine(root.path(), &forge);
+    let layout = engine.layout().clone();
+    publish(&forge, src.path(), "1.0.0");
+    let id = install_latest(&mut engine);
+    let command = layout.bin.join(&id);
+
+    let err = install_other(&mut engine, src.path(), &id, false).unwrap_err();
+    let message = err.to_string();
+    assert!(
+        message.contains(&format!("belongs to the app {id}")) && message.contains("--command"),
+        "{message}"
+    );
+    // The name stays taken while the file is missing.
+    std::fs::rename(&command, root.path().join("away")).unwrap();
+    let err = install_other(&mut engine, src.path(), &id, false).unwrap_err();
+    assert_eq!(err.to_string(), message);
+    std::fs::rename(root.path().join("away"), &command).unwrap();
+
+    install_other(&mut engine, src.path(), &id, true).unwrap();
+    let runs_other = || {
+        std::fs::read_link(&command)
+            .unwrap()
+            .starts_with(layout.apps.join("other"))
+    };
+    assert!(runs_other());
+    let (app, _, files) = engine.get(&id).unwrap();
+    assert_eq!(app.command, None);
+    assert!(files.iter().all(|f| f.path != command));
+    for check in engine.doctor() {
+        assert!(
+            !check.name.starts_with("app:") || check.ok,
+            "{}: {}",
+            check.name,
+            check.detail
+        );
+    }
+
+    publish(&forge, src.path(), "2.0.0");
+    assert_eq!(engine.update(&id).unwrap(), Some("2.0.0".into()));
+    assert!(runs_other());
+    engine.rollback(&id).unwrap();
+    assert!(runs_other());
+    engine.remove(&id).unwrap();
+    assert!(runs_other());
+    engine.remove("other").unwrap();
+    assert!(std::fs::symlink_metadata(&command).is_err());
+}
+
+#[test]
+fn a_command_the_user_replaced_is_not_called_another_apps() {
+    let forge = MockForge::start();
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = engine(root.path(), &forge);
+    publish(&forge, src.path(), "1.0.0");
+    let id = install_latest(&mut engine);
+    let command = engine.layout().bin.join(&id);
+    std::fs::remove_file(&command).unwrap();
+    std::fs::write(&command, "mine").unwrap();
+    let err = install_other(&mut engine, src.path(), &id, false).unwrap_err();
+    assert!(err.to_string().contains("not managed by unpakt"), "{err}");
+}

@@ -462,6 +462,16 @@ impl Model {
                 body: shadowed_body(command, by),
             },
             Event::Failed {
+                op: Op::Install,
+                error: Error::CommandTaken { command, app },
+            } => Effect::OfferWithoutCommand {
+                title: "Command already exists".into(),
+                body: without_command_body(
+                    &format!("`{command}` is already the command of the app {app}."),
+                    command,
+                ),
+            },
+            Event::Failed {
                 op: Op::Update,
                 error: Error::NeedsAcceptance(message),
             } => Effect::OfferUpdateAnyway {
@@ -543,9 +553,16 @@ fn failure_body(error: &Error) -> String {
 
 fn shadowed_body(command: &str, by: &Path) -> String {
     let dir = by.parent().unwrap_or(by).display();
+    without_command_body(
+        &format!("`{command}` is already provided by {dir}."),
+        command,
+    )
+}
+
+fn without_command_body(reason: &str, command: &str) -> String {
     format!(
-        "`{command}` is already provided by {dir}. Install without adding the `{command}` \
-         command? The app still gets its launcher entry."
+        "{reason} Install without adding the `{command}` command? The app still gets its \
+         launcher entry."
     )
 }
 
@@ -1355,6 +1372,27 @@ mod tests {
              The app still gets its launcher entry."
         );
         assert_eq!(m.busy, Busy::Idle);
+    }
+
+    #[test]
+    fn command_of_another_app_offers_install_without_command() {
+        let mut m = Model::default();
+        m.start(Op::Install);
+        let effect = m.on_event(&Event::Failed {
+            op: Op::Install,
+            error: Error::CommandTaken {
+                command: "nvim".into(),
+                app: "neovim".into(),
+            },
+        });
+        let Effect::OfferWithoutCommand { body, .. } = effect else {
+            panic!("expected the offer to leave the command out, got {effect:?}");
+        };
+        assert_eq!(
+            body,
+            "`nvim` is already the command of the app neovim. Install without adding the `nvim` \
+             command? The app still gets its launcher entry."
+        );
     }
 
     #[test]

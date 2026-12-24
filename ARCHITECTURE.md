@@ -167,6 +167,11 @@ FUSE 2 is missing (`APPIMAGE_EXTRACT_AND_RUN=1`). Before touching anything it
 refuses when a path exists and is not owned by the app (`--force` overrides),
 and when another program earlier on `PATH` would shadow the command.
 
+A command belongs to one app. Installing another app under the same name fails with
+the owner's name (`Error::CommandTaken`); with `--force` the new app's manifest
+commit also takes the file record and the command away from the old one, which
+stays installed without a command.
+
 A recorded file is only replaced or removed while it is still unpakt's
 (`is_replaced`): a command that links to or wraps a program under `apps/<id>`, a
 launcher with the app's `X-Unpakt-Id`, an icon by its name. Anything else is the

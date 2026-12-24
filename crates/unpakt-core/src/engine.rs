@@ -21,7 +21,7 @@ use crate::format::detect;
 use crate::format::package::resolve_in_payload;
 use crate::host::{Host, native_download_hint, native_install_hint};
 use crate::http::Http;
-use crate::integrate::{IntegrateReq, integrate, remove_integration, replaced_files};
+use crate::integrate::{IntegrateReq, integrate, is_replaced, remove_integration, replaced_files};
 use crate::journal::{Expect, Intent};
 use crate::lock::{self, WriteLock};
 use crate::manifest::{AppRecord, FileKind, FileRecord, Manifest, VersionRecord};
@@ -633,7 +633,7 @@ impl Engine {
             ))
         };
         match self.manifest.get(&app.id)? {
-            Some(now) if now.current == app.current => {}
+            Some(now) if now.current == app.current && now.command == app.command => {}
             _ => return Err(changed()),
         }
         Ok(Locked {
@@ -1016,6 +1016,19 @@ impl Engine {
         drop(self.download_guard(&plan.plan.artifact.path));
     }
 
+    /// The app whose command `command` is. A file the user put in its place
+    /// belongs to no app.
+    fn command_owner(&self, command: &str) -> Result<Option<String>> {
+        let file = FileRecord {
+            path: self.layout.bin.join(command),
+            kind: FileKind::Bin,
+        };
+        let owners = self.manifest.owners(&file.path)?;
+        Ok(owners
+            .into_iter()
+            .find(|id| !is_replaced(&self.layout, id, &file)))
+    }
+
     pub fn install(&mut self, p: InstallPlan) -> Result<AppRecord> {
         if p.backend == NATIVE_BACKEND {
             return self.install_native(p);
@@ -1030,6 +1043,18 @@ impl Engine {
             return Err(Error::Conflict(format!(
                 "{id} is already installed; use `unpakt update {id}`"
             )));
+        }
+        let owner = p
+            .command
+            .as_deref()
+            .map(|command| self.command_owner(command))
+            .transpose()?
+            .flatten();
+        if let (Some(app), Some(command), false) = (&owner, &p.command, p.opts.force) {
+            return Err(Error::CommandTaken {
+                command: command.clone(),
+                app: app.clone(),
+            });
         }
         let backend = for_payload(&p.plan.payload)
             .ok_or_else(|| Error::Unsupported("no backend can install this package".into()))?;
@@ -1110,6 +1135,9 @@ impl Engine {
         self.finish(txn, |manifest| {
             manifest.commit_install_with(&app, &version, &integration.files, &options, &[])
         })?;
+        if let (Some(owner), Some(command)) = (owner, &app.command) {
+            tracing::warn!("the command `{command}` now runs {id}; {owner} is left without one");
+        }
         Ok(app)
     }
 

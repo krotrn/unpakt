@@ -66,6 +66,9 @@ All notable changes to this project are documented here. The format follows
 - `remove`, `update` and `rollback` no longer delete or overwrite a command or
   launcher entry that you replaced with your own file; they leave it, say so and
   carry on, also when a folder is in its place. `unpakt doctor` reports it.
+- Installing an app whose command another app already has names that app and
+  suggests `--command`. With `--force` the new app takes the command over, and
+  removing or updating the old app no longer deletes or changes it.
 
 ### Security
 

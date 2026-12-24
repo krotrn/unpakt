@@ -246,7 +246,7 @@ skip the question (needed when there is no terminal). Useful options:
 (choose a release asset by name), `--format appimage|tarball|deb|rpm|pacman`
 (only consider release assets of that format), `--allow-risky` (see
 [Compatibility check](#compatibility-check)) and `--force` (replace files unpakt does not
-own).
+own, or take a command over from another app, which then has none).
 
 If you later put your own file in place of a command or launcher entry that
 unpakt made, `update`, `rollback` and `remove` leave it alone and say so, and

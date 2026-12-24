@@ -20,6 +20,12 @@ pub enum Error {
         by.display()
     )]
     Shadowed { command: String, by: PathBuf },
+    /// Another installed app has the command.
+    #[error(
+        "conflict: the command `{command}` belongs to the app {app}; choose another name with \
+         --command, or use --force to give it to this app"
+    )]
+    CommandTaken { command: String, app: String },
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),
     #[error("http error: {0}")]

@@ -192,6 +192,25 @@ fn use_wal(conn: &Connection) -> Result<()> {
     }
 }
 
+/// Takes the commands in `files` away from every app but `id`, so that each
+/// belongs to one app and an earlier owner never touches it again.
+fn take_commands(tx: &rusqlite::Transaction, id: &str, files: &[FileRecord]) -> Result<()> {
+    let bin = FileKind::Bin.as_str();
+    for f in files.iter().filter(|f| f.kind == FileKind::Bin) {
+        let path = path_text(&f.path)?;
+        tx.execute(
+            "UPDATE apps SET command = NULL WHERE id IN \
+                 (SELECT app_id FROM files WHERE path = ?1 AND kind = ?2 AND app_id <> ?3)",
+            params![path, bin, id],
+        )?;
+        tx.execute(
+            "DELETE FROM files WHERE path = ?1 AND kind = ?2 AND app_id <> ?3",
+            params![path, bin, id],
+        )?;
+    }
+    Ok(())
+}
+
 impl Manifest {
     pub fn open(path: &Path) -> Result<Manifest> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -234,7 +253,8 @@ impl Manifest {
     }
 
     /// Records an install atomically: upserts the app, appends the version,
-    /// replaces the app's file set and makes the new version current.
+    /// replaces the app's file set and makes the new version current. A new app
+    /// takes over the commands in `files` that other apps have.
     pub fn commit_install(
         &mut self,
         app: &AppRecord,
@@ -256,6 +276,11 @@ impl Manifest {
     ) -> Result<()> {
         let ts = now();
         let tx = self.conn.transaction()?;
+        let is_new: bool = tx.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM apps WHERE id = ?1)",
+            [&app.id],
+            |r| r.get(0),
+        )?;
         tx.execute(
             "INSERT INTO apps (id, name, format, backend, source_kind, source_location, \
                  source_pattern, current, desktop, command, created_at, updated_at) \
@@ -300,6 +325,11 @@ impl Manifest {
                 ver.installed_at,
             ],
         )?;
+        // An update records what it already had, even when that now belongs to
+        // another app, so only a new app takes anything over.
+        if is_new {
+            take_commands(&tx, &app.id, files)?;
+        }
         replace_files(&tx, &app.id, files)?;
         for (key, value) in options {
             tx.execute(
@@ -431,6 +461,15 @@ impl Manifest {
                 kind: parse_col(row, 1)?,
             })
         })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The apps that `path` is recorded for.
+    pub fn owners(&self, path: &Path) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT app_id FROM files WHERE path = ?1 ORDER BY app_id")?;
+        let rows = stmt.query_map([path_text(path)?], |row| row.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -770,5 +809,40 @@ mod tests {
             .map(|v| v.label)
             .collect();
         assert_eq!(labels, ["c", "b"]);
+    }
+
+    #[test]
+    fn installing_over_a_recorded_command_moves_it() {
+        let bin = |path: &str| FileRecord {
+            path: path.into(),
+            kind: FileKind::Bin,
+        };
+        let mut m = Manifest::open_in_memory().unwrap();
+        m.commit_install(&app("one", "a"), &ver("a", 1), &[bin("/b/x"), bin("/b/y")])
+            .unwrap();
+        // Failing later in the same transaction moves nothing.
+        m.conn
+            .execute_batch(
+                "CREATE TRIGGER fail BEFORE INSERT ON files WHEN NEW.path = '/b/bad' \
+                 BEGIN SELECT RAISE(ABORT, 'no'); END",
+            )
+            .unwrap();
+        assert!(
+            m.commit_install(
+                &app("two", "a"),
+                &ver("a", 1),
+                &[bin("/b/x"), bin("/b/bad")]
+            )
+            .is_err()
+        );
+        assert_eq!(m.owners(Path::new("/b/x")).unwrap(), ["one"]);
+        assert!(m.get("one").unwrap().unwrap().command.is_some());
+
+        m.commit_install(&app("two", "a"), &ver("a", 1), &[bin("/b/x")])
+            .unwrap();
+        assert_eq!(m.owners(Path::new("/b/x")).unwrap(), ["two"]);
+        assert_eq!(m.files("one").unwrap(), [bin("/b/y")]);
+        assert_eq!(m.get("one").unwrap().unwrap().command, None);
+        assert!(m.get("two").unwrap().unwrap().command.is_some());
     }
 }

@@ -21,6 +21,8 @@ All notable changes to this project are documented here. The format follows
   debug symbols are no longer picked over the Linux app.
 - Sparse files in a tarball are installed instead of being left out. A tarball
   that stores them in the pax sparse format is refused with a message.
+- Launcher actions such as New Window work after a rollback on systems without
+  FUSE 2.
 
 ### Security
 

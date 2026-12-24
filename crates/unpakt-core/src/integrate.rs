@@ -114,6 +114,8 @@ fn build_desktop(req: &IntegrateReq, has_icon: bool, warnings: &mut Vec<String>)
     }
     entry.set("Exec", &exec);
     entry.rewrite_action_execs(|value| {
+        // On rollback the source is our own launcher, which may have the prefix.
+        let value = value.strip_prefix(NO_FUSE_PREFIX).unwrap_or(value);
         let line = replace_argv0(value, req.exec)?;
         Some(if req.no_fuse_appimage {
             format!("{NO_FUSE_PREFIX}{line}")

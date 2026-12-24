@@ -113,6 +113,57 @@ fn host_without_fuse_installs_a_wrapper_script() {
 }
 
 #[test]
+fn launcher_actions_still_run_the_app_after_a_rollback_without_fuse() {
+    let forge = MockForge::start();
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let publish = |version: &str| {
+        let name = format!("Unpakt-Fixture-Act-{version}.AppImage");
+        let elf = format!("\x7fELF-fixture-{version}");
+        let desktop = b"[Desktop Entry]\nType=Application\nName=Unpakt Fixture Act\nExec=AppRun %U\nActions=new;\n\n[Desktop Action new]\nName=New Window\nExec=AppRun --new-window %U\n";
+        let path = build_appimage(
+            src.path(),
+            &name,
+            &[
+                E::File("AppRun", elf.as_bytes(), 0o755),
+                E::File("unpakt-fixture-act.desktop", desktop, 0o644),
+            ],
+        );
+        forge.publish(version, vec![(name, std::fs::read(path).unwrap())]);
+    };
+    let action = |engine: &Engine, id: &str| {
+        let file = engine
+            .layout()
+            .applications
+            .join(format!("unpakt-{id}.desktop"));
+        let text = std::fs::read_to_string(file).unwrap();
+        text.lines()
+            .rfind(|l| l.starts_with("Exec="))
+            .unwrap()
+            .to_string()
+    };
+
+    let mut engine = engine_with(root.path(), &forge, false);
+    publish("1.0.0");
+    let id = install_latest(&mut engine);
+    let app = engine.layout().apps.join(&id).join("current");
+    let direct = format!("{}/{id}.AppImage --new-window %U", app.display());
+    let extracting = format!("Exec=env APPIMAGE_EXTRACT_AND_RUN=1 {direct}");
+    assert_eq!(action(&engine, &id), extracting);
+
+    publish("2.0.0");
+    engine.update(&id).unwrap();
+    engine.rollback(&id).unwrap();
+    assert_eq!(action(&engine, &id), extracting);
+
+    // FUSE 2 was installed since: the next switch runs the AppImage directly.
+    drop(engine);
+    let mut engine = engine_with(root.path(), &forge, true);
+    engine.update(&id).unwrap();
+    assert_eq!(action(&engine, &id), format!("Exec={direct}"));
+}
+
+#[test]
 fn update_check_update_rollback() {
     let forge = MockForge::start();
     let src = tempfile::tempdir().unwrap();

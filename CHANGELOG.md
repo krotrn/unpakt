@@ -69,6 +69,9 @@ All notable changes to this project are documented here. The format follows
 - Installing an app whose command another app already has names that app and
   suggests `--command`. With `--force` the new app takes the command over, and
   removing or updating the old app no longer deletes or changes it.
+- `add`, `inspect` and the app warn when a new command would run instead of one
+  your system has. A package can no longer take `sudo`, `ssh`, `passwd` and
+  similar commands by itself; pass `--command` or `--force` to allow it.
 
 ### Security
 

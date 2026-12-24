@@ -167,6 +167,12 @@ FUSE 2 is missing (`APPIMAGE_EXTRACT_AND_RUN=1`). Before touching anything it
 refuses when a path exists and is not owned by the app (`--force` overrides),
 and when another program earlier on `PATH` would shadow the command.
 
+The opposite case, a command that hides one in a later `PATH` directory, is a
+warning in the plan (`find_hidden`), shown once and not on updates. For a short
+list of commands used with passwords or keys (`SENSITIVE_COMMANDS`) the plan is
+refused (`InstallPlan::refusal`, `Error::SensitiveCommand`) unless the user gave
+`--command` or `--force`, whether or not this machine has the command.
+
 A command belongs to one app. Installing another app under the same name fails with
 the owner's name (`Error::CommandTaken`); with `--force` the new app's manifest
 commit also takes the file record and the command away from the old one, which

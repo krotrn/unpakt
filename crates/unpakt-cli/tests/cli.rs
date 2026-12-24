@@ -11,6 +11,11 @@ fn fixture_tarball(dir: &Path) -> PathBuf {
 }
 
 fn fixture_tarball_named(dir: &Path, file_name: &str) -> PathBuf {
+    fixture_tarball_with(dir, file_name, "unpakt-fixture-tool")
+}
+
+/// A tarball named `file_name` whose one program is `command`.
+fn fixture_tarball_with(dir: &Path, file_name: &str, command: &str) -> PathBuf {
     let path = dir.join(file_name);
     let enc = GzEncoder::new(File::create(&path).unwrap(), Compression::fast());
     let mut builder = tar::Builder::new(enc);
@@ -22,7 +27,7 @@ fn fixture_tarball_named(dir: &Path, file_name: &str) -> PathBuf {
     builder
         .append_data(
             &mut header,
-            "unpakt-fixture-tool/bin/unpakt-fixture-tool",
+            format!("unpakt-fixture-tool/bin/{command}"),
             &body[..],
         )
         .unwrap();
@@ -980,4 +985,25 @@ fn same_family_deb_without_packagekit_says_why() {
         stdout(&out),
         stderr(&out)
     );
+}
+
+#[test]
+fn a_package_that_takes_sudo_is_refused_until_another_name_is_given() {
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let tarball = fixture_tarball_with(src.path(), "unpakt-fixture-tool-1.0.tar.gz", "sudo");
+    let input = tarball.to_str().unwrap();
+
+    let out = run(root.path(), &["inspect", input]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("warning: `sudo`"), "{}", stdout(&out));
+
+    let out = run(root.path(), &["add", "--yes", input]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("--command"), "{}", stderr(&out));
+    assert!(std::fs::symlink_metadata(root.path().join(".local/bin/sudo")).is_err());
+
+    let out = run(root.path(), &["add", "--yes", "--command", "mysudo", input]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(root.path().join(".local/bin/mysudo").exists());
 }

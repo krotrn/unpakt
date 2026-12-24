@@ -463,6 +463,19 @@ impl Model {
             },
             Event::Failed {
                 op: Op::Install,
+                error: Error::SensitiveCommand { command },
+            } => Effect::OfferWithoutCommand {
+                title: "Command not allowed".into(),
+                body: without_command_body(
+                    &format!(
+                        "This package wants to be the command `{command}`, which is used with \
+                         passwords or keys."
+                    ),
+                    command,
+                ),
+            },
+            Event::Failed {
+                op: Op::Install,
                 error: Error::CommandTaken { command, app },
             } => Effect::OfferWithoutCommand {
                 title: "Command already exists".into(),
@@ -1392,6 +1405,27 @@ mod tests {
             body,
             "`nvim` is already the command of the app neovim. Install without adding the `nvim` \
              command? The app still gets its launcher entry."
+        );
+    }
+
+    #[test]
+    fn sensitive_command_offers_install_without_command() {
+        let mut m = Model::default();
+        m.start(Op::Install);
+        let effect = m.on_event(&Event::Failed {
+            op: Op::Install,
+            error: Error::SensitiveCommand {
+                command: "sudo".into(),
+            },
+        });
+        let Effect::OfferWithoutCommand { title, body } = effect else {
+            panic!("expected the offer to leave the command out, got {effect:?}");
+        };
+        assert_eq!(title, "Command not allowed");
+        assert_eq!(
+            body,
+            "This package wants to be the command `sudo`, which is used with passwords or keys. \
+             Install without adding the `sudo` command? The app still gets its launcher entry."
         );
     }
 

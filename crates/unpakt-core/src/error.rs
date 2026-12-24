@@ -26,6 +26,13 @@ pub enum Error {
          --command, or use --force to give it to this app"
     )]
     CommandTaken { command: String, app: String },
+    /// The package itself, not the user, picked a security-sensitive command.
+    #[error(
+        "refused: a package may not take the command `{command}` by itself, because it is used \
+         with passwords or keys; choose another name with --command, or use --command {command} \
+         if you want this program to run as `{command}`"
+    )]
+    SensitiveCommand { command: String },
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),
     #[error("http error: {0}")]

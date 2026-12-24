@@ -1193,3 +1193,115 @@ fn remove_leaves_files_the_user_put_in_place_of_ours() {
         assert_eq!(tree_snapshot(root.path()), expected);
     }
 }
+
+/// A tarball with one program, `bin/<command>`.
+fn single_command_tarball(dir: &Path, command: &str) -> PathBuf {
+    build_tarball(
+        dir,
+        "unpakt-fixture-one-1.0.tar.gz",
+        Comp::Gz,
+        &[E::File(&format!("one/bin/{command}"), ELF, 0o755)],
+    )
+}
+
+fn engine_on_path(root: &Path, path: &[&Path]) -> Engine {
+    engine(root).with_path_var(std::env::join_paths(path).unwrap())
+}
+
+#[test]
+fn hiding_a_system_command_is_shown_in_the_plan() {
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let bin = Layout::under(root.path()).bin;
+    let system = root.path().join("system-bin");
+    std::fs::create_dir(&system).unwrap();
+    std::fs::write(system.join("unpakt-fixture-one"), "x").unwrap();
+    let tarball = single_command_tarball(src.path(), "unpakt-fixture-one");
+    let warnings = |engine: &Engine, opts: AddOpts| {
+        engine
+            .inspect(tarball.to_str().unwrap(), opts)
+            .unwrap()
+            .plan
+            .payload
+            .warnings
+    };
+    let named = |command: &str| AddOpts {
+        command: Some(command.into()),
+        ..AddOpts::default()
+    };
+
+    let mut engine = engine_on_path(root.path(), &[&bin, &system]);
+    let hidden = system.join("unpakt-fixture-one");
+    let shown = warnings(&engine, AddOpts::default());
+    assert!(
+        matches!(&shown[..], [w] if w.contains(&hidden.display().to_string())),
+        "{shown:?}"
+    );
+    assert_eq!(warnings(&engine, named("unpakt-fixture-one")), shown);
+    assert!(warnings(&engine, named("unpakt-fixture-two")).is_empty());
+    let no_bin = AddOpts {
+        no_bin: true,
+        ..AddOpts::default()
+    };
+    assert!(warnings(&engine, no_bin).is_empty());
+
+    // It is allowed, and not said again on every update.
+    let plan = engine
+        .inspect(tarball.to_str().unwrap(), AddOpts::default())
+        .unwrap();
+    engine.install(plan).unwrap();
+    assert!(warnings(&engine, named("unpakt-fixture-one")).is_empty());
+
+    // A directory before ours is the shadowing case, refused at install.
+    let other = tempfile::tempdir().unwrap();
+    let bin = Layout::under(other.path()).bin;
+    let engine = engine_on_path(other.path(), &[&system, &bin]);
+    assert!(warnings(&engine, AddOpts::default()).is_empty());
+}
+
+#[test]
+fn a_package_cannot_take_a_sensitive_command_by_itself() {
+    for command in ["sudo", "su", "doas", "pkexec", "ssh", "passwd", "login"] {
+        let src = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        // Refused whether or not this machine has the command.
+        let mut engine = engine(root.path());
+        let before = tree_snapshot(root.path());
+        let tarball = single_command_tarball(src.path(), command);
+        let input = tarball.to_str().unwrap();
+
+        let plan = engine.inspect(input, AddOpts::default()).unwrap();
+        let warnings = &plan.plan.payload.warnings;
+        assert!(
+            warnings.iter().any(|w| w.contains(&format!("`{command}`"))),
+            "{warnings:?}"
+        );
+        assert!(plan.refusal().is_some());
+        let err = engine.install(plan).unwrap_err().to_string();
+        assert!(
+            err.contains(&format!("`{command}`")) && err.contains("--command"),
+            "{err}"
+        );
+        assert_eq!(tree_snapshot(root.path()), before);
+
+        for opts in [
+            AddOpts {
+                force: true,
+                ..AddOpts::default()
+            },
+            AddOpts {
+                command: Some(command.into()),
+                ..AddOpts::default()
+            },
+            AddOpts {
+                no_bin: true,
+                ..AddOpts::default()
+            },
+        ] {
+            let plan = engine.inspect(input, opts).unwrap();
+            assert!(plan.plan.payload.warnings.is_empty());
+            let id = engine.install(plan).unwrap().id;
+            engine.remove(&id).unwrap();
+        }
+    }
+}

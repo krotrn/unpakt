@@ -574,7 +574,12 @@ fn exit_code(err: &anyhow::Error) -> u8 {
         || err.is::<UpdatesRefused>()
         || matches!(
             err.downcast_ref::<Error>(),
-            Some(Error::Refused(_) | Error::NeedsAcceptance(_) | Error::NeedsConsent(_))
+            Some(
+                Error::Refused(_)
+                    | Error::SensitiveCommand { .. }
+                    | Error::NeedsAcceptance(_)
+                    | Error::NeedsConsent(_)
+            )
         );
     if refused { EXIT_REFUSED } else { EXIT_ERROR }
 }

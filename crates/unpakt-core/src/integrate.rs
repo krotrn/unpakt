@@ -67,6 +67,45 @@ pub fn find_shadow(command: &str, path_var: &OsStr, own_bin: &Path) -> Option<Pa
     None
 }
 
+/// The program that typing `command` runs now and would no longer run with the
+/// command in `own_bin`: the first one in a PATH dir listed after `own_bin`.
+/// `None` when an earlier dir has the command, see [`find_shadow`].
+pub fn find_hidden(command: &str, path_var: &OsStr, own_bin: &Path) -> Option<PathBuf> {
+    let mut dirs = std::env::split_paths(path_var).filter(|d| !d.as_os_str().is_empty());
+    let shadowed = dirs
+        .by_ref()
+        .take_while(|dir| !same_dir(dir, own_bin))
+        .any(|dir| exists(&dir.join(command)));
+    if shadowed {
+        return None;
+    }
+    dirs.filter(|dir| !same_dir(dir, own_bin))
+        .map(|dir| dir.join(command))
+        .find(|p| exists(p))
+}
+
+/// Commands people hand a password, passphrase or key to, or that decide who
+/// may act as whom. A program posing as one of them could collect secrets, so
+/// a package gets such a name only when the user asks for it.
+const SENSITIVE_COMMANDS: &[&str] = &[
+    "sudo",
+    "sudoedit",
+    "su",
+    "doas",
+    "run0",
+    "pkexec",
+    "login",
+    "passwd",
+    "ssh",
+    "ssh-add",
+    "ssh-keygen",
+    "gpg",
+];
+
+pub fn is_sensitive_command(command: &str) -> bool {
+    SENSITIVE_COMMANDS.contains(&command)
+}
+
 fn icon_target(layout: &Layout, id: &str, icon: &Icon) -> Option<PathBuf> {
     let name = format!("unpakt-{id}");
     match icon.ext.as_str() {

@@ -248,6 +248,13 @@ skip the question (needed when there is no terminal). Useful options:
 [Compatibility check](#compatibility-check)) and `--force` (replace files unpakt does not
 own, or take a command over from another app, which then has none).
 
+A package can name its command like one your system has, for example a newer
+`nvim`. `add`, `inspect` and the app show a warning when the new command would run
+instead of the system's. A package that would take a command used with passwords
+or keys (`sudo`, `su`, `doas`, `pkexec`, `ssh`, `passwd`, `login` and a few
+relatives) is refused unless you pass `--command` or `--force`; the app offers to
+install it without the command.
+
 If you later put your own file in place of a command or launcher entry that
 unpakt made, `update`, `rollback` and `remove` leave it alone and say so, and
 `unpakt doctor` reports it.

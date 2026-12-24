@@ -21,7 +21,10 @@ use crate::format::detect;
 use crate::format::package::resolve_in_payload;
 use crate::host::{Host, native_download_hint, native_install_hint};
 use crate::http::Http;
-use crate::integrate::{IntegrateReq, integrate, is_replaced, remove_integration, replaced_files};
+use crate::integrate::{
+    IntegrateReq, find_hidden, integrate, is_replaced, is_sensitive_command, remove_integration,
+    replaced_files,
+};
 use crate::journal::{Expect, Intent};
 use crate::lock::{self, WriteLock};
 use crate::manifest::{AppRecord, FileKind, FileRecord, Manifest, VersionRecord};
@@ -250,10 +253,23 @@ impl InstallPlan {
         })
     }
 
+    /// The security-sensitive command this plan would add without the user
+    /// having named or forced it.
+    fn unasked_sensitive_command(&self) -> Option<&str> {
+        let asked = self.opts.force || self.opts.command.is_some();
+        self.command
+            .as_deref()
+            .filter(|c| !asked && self.backend != NATIVE_BACKEND && is_sensitive_command(c))
+    }
+
     /// The error to refuse this plan with: a risky plan can still be accepted,
-    /// one that needs a container cannot.
+    /// one that needs a container cannot, and one that takes a sensitive
+    /// command needs another name or the user's word for it.
     pub fn refusal(&self) -> Option<Error> {
-        let message = self.blocked()?;
+        let Some(message) = self.blocked() else {
+            let command = self.unasked_sensitive_command()?.to_string();
+            return Some(Error::SensitiveCommand { command });
+        };
         Some(match self.compat {
             Some(Verdict::Risky(_)) => Error::NeedsAcceptance(message),
             _ => Error::Refused(message),
@@ -980,9 +996,7 @@ impl Engine {
             label,
             entry,
         };
-        self.cancel.check()?;
-        download.keep();
-        Ok(InstallPlan {
+        let mut plan = InstallPlan {
             plan,
             source,
             marker: release.marker,
@@ -996,7 +1010,38 @@ impl Engine {
             native_skipped,
             native_consent: false,
             alternative,
-        })
+        };
+        let warning = self.command_warning(&plan)?;
+        plan.plan.payload.warnings.extend(warning);
+        self.cancel.check()?;
+        download.keep();
+        Ok(plan)
+    }
+
+    /// What to tell the user about the command `p` adds, if anything.
+    fn command_warning(&self, p: &InstallPlan) -> Result<Option<String>> {
+        if let Some(command) = p.unasked_sensitive_command() {
+            return Ok(Some(format!(
+                "`{command}` is a security-sensitive command; the app is not installed under \
+                 that name unless you ask for it"
+            )));
+        }
+        let Some(command) = p.command.as_deref().filter(|_| p.backend != NATIVE_BACKEND) else {
+            return Ok(None);
+        };
+        // A command the app already has was accepted when it was added.
+        let known = self.manifest.get(&p.plan.id)?;
+        if known.is_some_and(|app| app.command.as_deref() == Some(command)) {
+            return Ok(None);
+        }
+        Ok(
+            find_hidden(command, &self.path_var, &self.layout.bin).map(|hidden| {
+                format!(
+                    "the command `{command}` will run this app instead of {}",
+                    hidden.display()
+                )
+            }),
+        )
     }
 
     /// A guard for the download directory holding `artifact`; inert for files

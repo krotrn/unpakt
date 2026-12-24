@@ -30,6 +30,8 @@ All notable changes to this project are documented here. The format follows
   already installed, because updating that needs root.
 - A power cut soon after an install or update no longer leaves an app whose files
   are empty while unpakt calls it installed.
+- Starting unpakt twice at the same time on a new account no longer fails with a
+  database error.
 
 ### Security
 

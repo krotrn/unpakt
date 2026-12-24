@@ -1,8 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+};
 
 use crate::error::{Error, IoResultExt, Result};
 use crate::model::{ExecKind, FormatKind, SourceCfg, SourceKind};
@@ -170,6 +172,26 @@ fn replace_files(tx: &rusqlite::Transaction, id: &str, files: &[FileRecord]) -> 
     Ok(())
 }
 
+/// How long to wait for another process that is writing.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Switches a database file to WAL. SQLite fails at once, without waiting for
+/// its busy timeout, when another process is making the same switch.
+fn use_wal(conn: &Connection) -> Result<()> {
+    let deadline = Instant::now() + BUSY_TIMEOUT;
+    loop {
+        match conn.pragma_update(None, "journal_mode", "WAL") {
+            Err(e)
+                if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            done => return Ok(done?),
+        }
+    }
+}
+
 impl Manifest {
     pub fn open(path: &Path) -> Result<Manifest> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -183,22 +205,29 @@ impl Manifest {
     }
 
     fn init(conn: Connection) -> Result<Manifest> {
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         if conn.path().is_some_and(|p| !p.is_empty()) {
             // Readers keep working while another process writes.
-            conn.pragma_update(None, "journal_mode", "WAL")?;
+            use_wal(&conn)?;
         }
         conn.pragma_update(None, "foreign_keys", true)?;
-        let found: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let schema_version = |conn: &Connection| {
+            conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+        };
+        let found = schema_version(&conn)?;
         if found > SCHEMA_VERSION {
             return Err(Error::Unsupported(format!(
                 "manifest schema version {found} is newer than this build supports"
             )));
         }
         if found < 1 {
-            let tx = conn.unchecked_transaction()?;
-            tx.execute_batch(SCHEMA_V1)?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            // Another process may be creating the tables right now, so look
+            // again once this one holds the write lock.
+            let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
+            if schema_version(&tx)? < 1 {
+                tx.execute_batch(SCHEMA_V1)?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            }
             tx.commit()?;
         }
         Ok(Manifest { conn })
@@ -485,6 +514,23 @@ impl Manifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_manifest_can_be_opened_by_many_at_once() {
+        for _ in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("db.sqlite");
+            let start = std::sync::Barrier::new(8);
+            std::thread::scope(|scope| {
+                for _ in 0..8 {
+                    scope.spawn(|| {
+                        start.wait();
+                        assert!(Manifest::open(&path).unwrap().list().unwrap().is_empty());
+                    });
+                }
+            });
+        }
+    }
 
     #[test]
     fn file_manifest_uses_wal() {

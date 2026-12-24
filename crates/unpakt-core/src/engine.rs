@@ -818,7 +818,7 @@ impl Engine {
         if source.kind != SourceKind::LocalFile {
             self.emit(Progress::Fetching);
         }
-        let release = plugin.latest(&source, &self.http)?;
+        let (release, unread_marker) = plugin.to_download(&source, &self.http)?;
         let asset = choose(&release.assets, &self.host, pattern.as_ref(), opts.format)?;
         let (canonical, served_marker) = match source.kind {
             SourceKind::LocalFile => (PathBuf::from(&asset.url), None),
@@ -826,6 +826,10 @@ impl Engine {
             SourceKind::DirectUrl => self.download_asset(&asset.url)?,
         };
         let download = self.download_guard(&canonical);
+        // Only now: a failed download has already said why.
+        if let Some(e) = unread_marker {
+            tracing::warn!("could not read a version marker: {e}");
+        }
         let file_name = canonical
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -1173,7 +1177,8 @@ impl Engine {
         if app.backend == NATIVE_BACKEND {
             return self.update_native(&app, &current, opts);
         }
-        let release = for_kind(app.source.kind).latest(&app.source, &self.http)?;
+        // A direct URL that could not be asked is settled by the download below.
+        let (release, _) = for_kind(app.source.kind).to_download(&app.source, &self.http)?;
         let newer = newer_release(&app, &current, &release);
         if app.source.kind == SourceKind::Github && newer.is_none() {
             return Ok(None);

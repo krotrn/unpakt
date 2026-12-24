@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use percent_encoding::percent_decode_str;
+use reqwest::StatusCode;
 use reqwest::blocking::{Client, Response};
 use reqwest::header::{AUTHORIZATION, ETAG, HeaderValue, LAST_MODIFIED};
 use sha2::{Digest, Sha256};
@@ -123,12 +124,20 @@ impl Http {
         resp.json().map_err(|e| http_err(url, e))
     }
 
-    /// The ETag of `url`, else its Last-Modified, from a HEAD request. A
-    /// non-success status (many hosts reject HEAD) yields `None`.
+    /// The ETag of `url`, else its Last-Modified, from a HEAD request. `None`
+    /// when the server sends neither or does not answer HEAD requests; any
+    /// other failure is an error, since nothing is known about the file then.
     pub fn head_marker(&self, url: &str) -> Result<Option<String>> {
         let resp = self.client.head(url).send().map_err(|e| http_err(url, e))?;
-        if !resp.status().is_success() {
+        let status = resp.status();
+        if matches!(
+            status,
+            StatusCode::FORBIDDEN | StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED
+        ) {
             return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(http_err(url, format!("status {status}")));
         }
         Ok(header(&resp, ETAG).or_else(|| header(&resp, LAST_MODIFIED)))
     }

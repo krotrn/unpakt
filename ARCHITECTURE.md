@@ -72,7 +72,9 @@ show a review step in between, or drop the plan with `Engine::discard`.
    GitHub accepts `https://github.com/<owner>/<repo>` (the latest release from
    the GitHub API, with the tag as version and marker). A direct `http(s)` URL
    is a single asset, with the `ETag` or `Last-Modified` from a HEAD request as
-   its marker. A local file is a single asset with no update source. Other
+   its marker. When that request fails the update check fails, but an install or
+   update still tries the download; a server that only refuses HEAD (403, 405,
+   501) counts as having no marker. A local file is a single asset with no update source. Other
    github.com pages are refused. `GITHUB_TOKEN` or `GH_TOKEN` is sent to the
    API only.
 2. Asset selection (`select.rs`). Names are scored: checksum and signature

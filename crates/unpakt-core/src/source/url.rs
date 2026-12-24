@@ -30,22 +30,25 @@ impl SourcePlugin for UrlSource {
     }
 
     fn latest(&self, cfg: &SourceCfg, http: &Http) -> Result<Release> {
-        let url = parse(&cfg.location)
+        let release = self
+            .without_latest(cfg)
             .ok_or_else(|| Error::Parse(format!("{} is not an http(s) URL", cfg.location)))?;
+        Ok(Release {
+            marker: http.head_marker(&cfg.location)?,
+            ..release
+        })
+    }
+
+    fn without_latest(&self, cfg: &SourceCfg) -> Option<Release> {
+        let url = parse(&cfg.location)?;
         let name = url
             .path_segments()
             .and_then(|mut s| s.next_back())
             .unwrap_or("")
             .to_string();
-        let version = parse_file_name(&name).1;
-        // The marker is optional, so a failing HEAD must not block the install.
-        let marker = http.head_marker(&cfg.location).unwrap_or_else(|e| {
-            tracing::warn!("could not read a version marker: {e}");
-            None
-        });
-        Ok(Release {
-            version,
-            marker,
+        Some(Release {
+            version: parse_file_name(&name).1,
+            marker: None,
             assets: vec![Asset {
                 name,
                 url: cfg.location.clone(),

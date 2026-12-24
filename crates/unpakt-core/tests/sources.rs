@@ -129,6 +129,26 @@ fn failing_head_does_not_block_direct_url() {
 }
 
 #[test]
+fn direct_url_installs_when_its_marker_cannot_be_read() {
+    let forge = MockForge::start();
+    let tmp = tempfile::tempdir().unwrap();
+    let name = "unpakt-fixture-mock-1.2.0.tar.gz";
+    forge.publish("v1", vec![(name.into(), tarball_bytes(tmp.path()))]);
+    let root = tempfile::tempdir().unwrap();
+    let engine = Engine::new(Layout::under(root.path()), Host::detect())
+        .unwrap()
+        .with_http(Http::new(&forge.api_url(), None).unwrap());
+    for status in [404, 503] {
+        forge.set_head_status(status);
+        let plan = engine
+            .inspect(&forge.download_url(name), AddOpts::default())
+            .unwrap();
+        assert_eq!(plan.marker, None);
+        assert_eq!(plan.plan.label, "1.2.0");
+    }
+}
+
+#[test]
 fn github_latest_from_mock() {
     let forge = MockForge::start();
     forge.publish("v1.2.0", vec![("a-1.2.0.tar.gz".into(), b"aaa".to_vec())]);

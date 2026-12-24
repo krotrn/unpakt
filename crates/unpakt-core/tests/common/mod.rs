@@ -816,7 +816,12 @@ fn serve(
     let (status, extra, body, claimed_len): (&str, String, Vec<u8>, usize) =
         if let (true, Some(code)) = (head, state.head_status) {
             let status = match code {
+                403 => "403 Forbidden",
+                404 => "404 Not Found",
                 405 => "405 Method Not Allowed",
+                410 => "410 Gone",
+                501 => "501 Not Implemented",
+                503 => "503 Service Unavailable",
                 _ => "500 Internal Server Error",
             };
             (status, String::new(), Vec::new(), 0)

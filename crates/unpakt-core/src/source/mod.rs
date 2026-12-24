@@ -12,7 +12,27 @@ pub trait SourcePlugin: Sync {
     fn kind(&self) -> SourceKind;
     fn matches(&self, input: &str) -> bool;
     fn cfg(&self, input: &str) -> SourceCfg;
+
+    /// The latest release. Fails when the source could not be asked.
     fn latest(&self, cfg: &SourceCfg, http: &Http) -> Result<Release>;
+
+    /// What to download when `latest` fails, for a source whose download does
+    /// not depend on that answer.
+    fn without_latest(&self, _cfg: &SourceCfg) -> Option<Release> {
+        None
+    }
+
+    /// The release to download, with the error of `latest` when it failed and
+    /// the download can go ahead anyway.
+    fn to_download(&self, cfg: &SourceCfg, http: &Http) -> Result<(Release, Option<Error>)> {
+        match self.latest(cfg, http) {
+            Ok(release) => Ok((release, None)),
+            Err(e) => match self.without_latest(cfg) {
+                Some(release) => Ok((release, Some(e))),
+                None => Err(e),
+            },
+        }
+    }
 }
 
 static GITHUB: github::GithubSource = github::GithubSource;

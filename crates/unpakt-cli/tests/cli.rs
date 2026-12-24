@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -484,12 +485,70 @@ fn completion_scripts_cover_every_command() {
     assert!(!data.exists(), "completion must not create unpakt's data");
 }
 
+#[test]
+fn update_reports_a_download_url_it_cannot_check_and_updates_the_rest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tempfile::tempdir().unwrap();
+    let deb = |script: &[u8]| {
+        let path = test_deb(src.path(), "stays", Some(script));
+        std::fs::read(path).unwrap()
+    };
+    let gone = std::fs::read(test_deb(src.path(), "gone", None)).unwrap();
+    let files: ServedFiles = Arc::new(Mutex::new(vec![
+        ("/gone.deb".into(), gone),
+        ("/stays.deb".into(), deb(b"#!/bin/sh\n")),
+    ]));
+    let base = serve_shared(Arc::clone(&files));
+    for name in ["gone", "stays"] {
+        let url = format!("{base}/{name}.deb");
+        let out = run(
+            tmp.path(),
+            &["add", "--yes", "--extract", "--allow-risky", &url],
+        );
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    }
+    *files.lock().unwrap() = vec![("/stays.deb".into(), deb(b"#!/bin/sh\n# rebuilt\n"))];
+
+    let failed_once = |out: &Output| {
+        let err = stderr(out);
+        assert_eq!(out.status.code(), Some(1), "{}{err}", stdout(out));
+        assert!(err.contains("gone: check failed: "), "{err}");
+        assert_eq!(err.matches("404").count(), 1, "{err}");
+        assert!(!stdout(out).contains("gone"), "{}", stdout(out));
+    };
+    let check = run(tmp.path(), &["update", "--check"]);
+    failed_once(&check);
+    assert!(stdout(&check).contains("stays  1.0"), "{}", stdout(&check));
+
+    let update = run(tmp.path(), &["update"]);
+    failed_once(&update);
+    assert!(
+        stdout(&update).contains("stays: 1.0"),
+        "{}",
+        stdout(&update)
+    );
+
+    // Asked for by name, the download says why, and nothing repeats it.
+    let one = run(tmp.path(), &["update", "gone"]);
+    assert_eq!(one.status.code(), Some(1));
+    assert_eq!(stderr(&one).matches("404").count(), 1, "{}", stderr(&one));
+}
+
 // ── unpakt self ──────────────────────────────────────────────────────────────
 
 const NEW_VERSION: &str = "99.0.0";
 
+type ServedFiles = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
 /// Serves `files` (URL path -> body) on a local port until the test ends.
 fn serve(files: Vec<(String, Vec<u8>)>) -> String {
+    serve_shared(Arc::new(Mutex::new(files)))
+}
+
+/// Like [`serve`], for files the test changes while they are served. The
+/// `ETag` follows the content.
+fn serve_shared(files: ServedFiles) -> String {
+    use sha2::{Digest, Sha256};
     use std::io::{Read, Write};
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -500,10 +559,11 @@ fn serve(files: Vec<(String, Vec<u8>)>) -> String {
             let n = stream.read(&mut buf).unwrap_or(0);
             let request = String::from_utf8_lossy(&buf[..n]);
             let path = request.split_whitespace().nth(1).unwrap_or("");
-            let reply = match files.iter().find(|(p, _)| p == path) {
+            let reply = match files.lock().unwrap().iter().find(|(p, _)| p == path) {
                 Some((_, body)) => {
                     let head = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        "HTTP/1.1 200 OK\r\nETag: \"{}\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        hex::encode(Sha256::digest(body)),
                         body.len()
                     );
                     [head.as_bytes(), body].concat()

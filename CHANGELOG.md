@@ -48,6 +48,9 @@ All notable changes to this project are documented here. The format follows
   one named like the app in any spelling (`MongoDB Compass` for
   `mongodb-compass`). Crash handlers and `chrome-sandbox` are no longer picked
   over the app; `--entry` still accepts them.
+- An app installed from a download URL is reported as `check failed`, not as up
+  to date, when there is no network or the link is gone (404, 410 or a server
+  error). `update` still updates the other apps and exits with status 1.
 
 ### Security
 

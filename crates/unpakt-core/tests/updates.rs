@@ -737,6 +737,69 @@ fn failed_check_is_reported_not_up_to_date() {
     }
 }
 
+#[test]
+fn direct_url_that_cannot_be_checked_is_a_failed_check() {
+    let forge = MockForge::start();
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = engine(root.path(), &forge);
+    let name = "Unpakt-Fixture-Gone.AppImage";
+    publish_direct(&forge, src.path(), name, "one");
+    let id = install_direct(&mut engine, &forge, name);
+
+    for status in [404, 410, 500, 503] {
+        forge.set_head_status(status);
+        for which in [None, Some(id.as_str())] {
+            let check = engine.check_updates(which).unwrap();
+            assert!(check.updates.is_empty(), "{status}");
+            let [(failed, reason)] = &check.failed[..] else {
+                panic!("{status}: {:?}", check.failed);
+            };
+            assert_eq!(*failed, id);
+            assert!(reason.to_string().contains(&status.to_string()), "{reason}");
+        }
+    }
+    for status in [403, 405, 501] {
+        forge.set_head_status(status);
+        let check = engine.check_updates(None).unwrap();
+        assert!(check.failed.is_empty(), "{status}: {:?}", check.failed);
+    }
+
+    // Nothing listens on the port once the forge is gone.
+    drop(forge);
+    let check = engine.check_updates(None).unwrap();
+    assert_eq!(check.failed.len(), 1);
+    assert_eq!(check.failed[0].0, id);
+}
+
+#[test]
+fn a_failed_check_does_not_hide_the_updates_of_other_apps() {
+    let gone = MockForge::start();
+    let forge = MockForge::start();
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = engine(root.path(), &forge);
+    let name = "Unpakt-Fixture-Gone.AppImage";
+    publish_direct(&gone, src.path(), name, "one");
+    let opts = AddOpts {
+        id: Some("gone".into()),
+        no_bin: true,
+        ..AddOpts::default()
+    };
+    let plan = engine.inspect(&gone.download_url(name), opts).unwrap();
+    let broken = engine.install(plan).unwrap().id;
+    publish(&forge, src.path(), "1.0.0");
+    let id = install_latest(&mut engine);
+    publish(&forge, src.path(), "2.0.0");
+    drop(gone);
+
+    let check = engine.check_updates(None).unwrap();
+    assert_eq!(check.failed.len(), 1);
+    assert_eq!(check.failed[0].0, broken);
+    assert_eq!(check.updates.len(), 1);
+    assert_eq!(check.updates[0].id, id);
+}
+
 fn publish_tool(forge: &MockForge, tmp: &Path, version: &str, body: &[u8]) {
     let name = format!("unpakt-fixture-sw-{version}.tar.gz");
     let path = build_tarball(

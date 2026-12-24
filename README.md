@@ -497,8 +497,9 @@ or signatures of the apps it installs yet; see
 **Does it update apps in the background?** No. Run `unpakt update` (or
 `unpakt update --check`), or use the update action in the GUI.
 
-**How many versions are kept?** The last three versions of each app. `rollback`
-switches to the next older one.
+**How many versions are kept?** The last three versions of each app. If you
+rolled back, the next update keeps the version you were using, even when a newer
+one has to go. `rollback` switches to the next older one.
 
 **What happens to my apps if I uninstall unpakt?** Removing the package or the
 binary leaves `~/.local/share/unpakt`, the launchers and the commands in

@@ -1337,11 +1337,12 @@ impl Engine {
             tracing::warn!("{id}: {warning}");
         }
 
-        // `versions` is newest first; the new version takes the first slot.
+        // `versions` is newest first. The new version and the one in use until
+        // now, which a rollback may have made an old one, always stay.
         let pruned: Vec<&VersionRecord> = versions
             .iter()
-            .skip(KEEP_VERSIONS - 1)
-            .filter(|v| v.label != label)
+            .filter(|v| v.label != label && v.label != app.current)
+            .skip(KEEP_VERSIONS - 2)
             .collect();
         for v in &pruned {
             let dir = self.layout.apps.join(id).join(&v.label);

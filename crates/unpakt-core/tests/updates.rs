@@ -328,7 +328,7 @@ fn keeps_three_versions() {
 }
 
 #[test]
-fn prune_never_removes_a_rolled_back_current() {
+fn prune_keeps_the_version_that_was_in_use() {
     let forge = MockForge::start();
     let src = tempfile::tempdir().unwrap();
     let root = tempfile::tempdir().unwrap();
@@ -349,7 +349,10 @@ fn prune_never_removes_a_rolled_back_current() {
     engine.update(&id).unwrap();
     let (app, versions, _) = engine.get(&id).unwrap();
     assert_eq!(app.current, "4.0.0");
+    let labels: Vec<_> = versions.iter().map(|v| v.label.as_str()).collect();
+    assert_eq!(labels, ["4.0.0", "3.0.0", "1.0.0"]);
     assert_eq!(versions.len(), KEEP_VERSIONS);
+    assert!(!layout.apps.join(&id).join("2.0.0").exists());
     for v in &versions {
         assert!(layout.apps.join(&id).join(&v.label).is_dir(), "{}", v.label);
     }

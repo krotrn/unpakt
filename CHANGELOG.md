@@ -23,6 +23,8 @@ All notable changes to this project are documented here. The format follows
   that stores them in the pax sparse format is refused with a message.
 - Launcher actions such as New Window work after a rollback on systems without
   FUSE 2.
+- Updating after a rollback keeps the version you had rolled back to, instead of
+  deleting it once three newer versions exist.
 
 ### Security
 

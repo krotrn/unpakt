@@ -96,9 +96,10 @@ fn test_deb(dir: &Path, name: &str, postinst: Option<&[u8]>) -> PathBuf {
     path
 }
 
-fn run(root: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_unpakt"))
-        .env_clear()
+/// The built binary with `args`, confined to `root`.
+fn unpakt(root: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_unpakt"));
+    cmd.env_clear()
         .env("UNPAKT_ROOT", root)
         .env("UNPAKT_PACKAGEKIT", "0")
         .env("HOME", root)
@@ -107,9 +108,12 @@ fn run(root: &Path, args: &[&str]) -> Output {
             format!("{}/.local/bin:/usr/bin:/bin", root.display()),
         )
         .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap()
+        .stdin(Stdio::null());
+    cmd
+}
+
+fn run(root: &Path, args: &[&str]) -> Output {
+    unpakt(root, args).output().unwrap()
 }
 
 fn stdout(o: &Output) -> String {
@@ -264,9 +268,9 @@ fn add_accepts_a_pattern_and_validates_it() {
     assert!(!stdout(&run(tmp.path(), &["list"])).is_empty());
 }
 
-/// Spawns `add` on a pseudo-terminal so the confirmation prompt is shown, and
-/// returns the child plus the pty master, which the caller keeps alive.
-fn spawn_at_prompt(root: &Path, input: &Path) -> (std::process::Child, std::fs::File) {
+/// A pseudo-terminal: the master, which the caller keeps alive and types
+/// into, and the end to hand to a child.
+fn terminal() -> (File, Stdio) {
     use std::os::fd::{FromRawFd, OwnedFd};
 
     let (mut master, mut slave) = (0, 0);
@@ -283,22 +287,20 @@ fn spawn_at_prompt(root: &Path, input: &Path) -> (std::process::Child, std::fs::
     assert_eq!(rc, 0, "openpty failed");
     // SAFETY: openpty returned two fresh descriptors that nothing else owns.
     let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
-    let child = Command::new(env!("CARGO_BIN_EXE_unpakt"))
-        .env_clear()
-        .env("UNPAKT_ROOT", root)
-        .env("UNPAKT_PACKAGEKIT", "0")
-        .env("HOME", root)
-        .env(
-            "PATH",
-            format!("{}/.local/bin:/usr/bin:/bin", root.display()),
-        )
-        .args(["add", input.to_str().unwrap()])
-        .stdin(Stdio::from(slave))
+    (File::from(master), Stdio::from(slave))
+}
+
+/// Spawns `add` on a pseudo-terminal so the confirmation prompt is shown, and
+/// returns the child plus the pty master, which the caller keeps alive.
+fn spawn_at_prompt(root: &Path, input: &Path) -> (std::process::Child, File) {
+    let (master, slave) = terminal();
+    let child = unpakt(root, &["add", input.to_str().unwrap()])
+        .stdin(slave)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    (child, std::fs::File::from(master))
+    (child, master)
 }
 
 /// Kills and reaps the child on every path, including a panicking test.
@@ -532,6 +534,161 @@ fn update_reports_a_download_url_it_cannot_check_and_updates_the_rest() {
     let one = run(tmp.path(), &["update", "gone"]);
     assert_eq!(one.status.code(), Some(1));
     assert_eq!(stderr(&one).matches("404").count(), 1, "{}", stderr(&one));
+}
+
+// ── output that cannot be written ────────────────────────────────────────────
+
+/// A pipe whose reader is gone, as after `| head -1`.
+fn closed_pipe() -> Stdio {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    writer.into()
+}
+
+fn run_with_stdout(root: &Path, args: &[&str], stdout: Stdio) -> Output {
+    unpakt(root, args).stdout(stdout).output().unwrap()
+}
+
+fn installed(root: &Path) -> String {
+    stdout(&run(root, &["list"]))
+}
+
+#[test]
+fn read_only_commands_end_quietly_on_a_closed_pipe() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tarball = fixture_tarball(tmp.path());
+    let tarball = tarball.to_str().unwrap();
+    run(tmp.path(), &["add", "--yes", tarball]);
+    let id = "unpakt-fixture-tool";
+    for args in [
+        &["list"][..],
+        &["info", id],
+        &["inspect", tarball],
+        &["doctor"],
+        &["update", "--check"],
+        &["completion", "bash"],
+    ] {
+        let out = run_with_stdout(tmp.path(), args, closed_pipe());
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+        assert_eq!(stderr(&out), "", "{args:?}");
+    }
+}
+
+#[test]
+fn changes_finish_on_a_closed_pipe() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tempfile::tempdir().unwrap();
+    let names = ["one", "two"];
+    let publish = |script: &[u8]| {
+        names
+            .map(|n| {
+                let deb = test_deb(src.path(), n, Some(script));
+                (format!("/{n}.deb"), std::fs::read(deb).unwrap())
+            })
+            .to_vec()
+    };
+    let files: ServedFiles = Arc::new(Mutex::new(publish(b"#!/bin/sh\n")));
+    let base = serve_shared(Arc::clone(&files));
+    let quietly = |args: &[&str]| {
+        let out = run_with_stdout(tmp.path(), args, closed_pipe());
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+        assert_eq!(stderr(&out), "", "{args:?}");
+    };
+    let versions = |id: &str| {
+        let info = stdout(&run(tmp.path(), &["info", id]));
+        let current = info.lines().find(|l| l.starts_with("current: ")).unwrap();
+        let kept = info.lines().filter(|l| l.starts_with("version: ")).count();
+        (current.to_string(), kept)
+    };
+
+    for name in names {
+        let url = format!("{base}/{name}.deb");
+        quietly(&["add", "--yes", "--extract", "--allow-risky", &url]);
+        assert_eq!(versions(name).1, 1);
+    }
+    let first = versions("two").0;
+    *files.lock().unwrap() = publish(b"#!/bin/sh\n# rebuilt\n");
+    quietly(&["update"]);
+    for name in names {
+        assert_eq!(versions(name).1, 2, "{name} was updated");
+    }
+    quietly(&["rollback", "two"]);
+    assert_eq!(versions("two").0, first);
+    quietly(&["remove", "--yes", "two"]);
+    assert!(!installed(tmp.path()).contains("two"));
+}
+
+#[test]
+fn add_does_not_ask_about_a_plan_it_could_not_show() {
+    use std::io::Write;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let tarball = fixture_tarball(tmp.path());
+    let (mut master, slave) = terminal();
+    master.write_all(b"y\n").unwrap();
+    let out = unpakt(tmp.path(), &["add", tarball.to_str().unwrap()])
+        .stdin(slave)
+        .stdout(closed_pipe())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("--yes"), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("[y/N]"), "{}", stderr(&out));
+    assert_eq!(installed(tmp.path()), "");
+}
+
+#[test]
+fn a_question_that_cannot_be_shown_is_not_answered() {
+    use std::io::Write;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let tarball = fixture_tarball(tmp.path());
+    run(tmp.path(), &["add", "--yes", tarball.to_str().unwrap()]);
+    let (mut master, slave) = terminal();
+    master.write_all(b"y\n").unwrap();
+    let out = unpakt(tmp.path(), &["remove", "unpakt-fixture-tool"])
+        .stdin(slave)
+        .stderr(closed_pipe())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(installed(tmp.path()).contains("unpakt-fixture-tool"));
+}
+
+#[test]
+fn closed_stderr_does_not_stop_a_change() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tarball = fixture_tarball(tmp.path());
+    let out = unpakt(
+        tmp.path(),
+        &["-vvv", "add", "--yes", tarball.to_str().unwrap()],
+    )
+    .stderr(closed_pipe())
+    .output()
+    .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    assert!(installed(tmp.path()).contains("unpakt-fixture-tool"));
+}
+
+#[test]
+fn a_full_disk_is_an_error_but_does_not_stop_a_change() {
+    let full = || Stdio::from(File::options().write(true).open("/dev/full").unwrap());
+    let tmp = tempfile::tempdir().unwrap();
+    let tarball = fixture_tarball(tmp.path());
+    for args in [
+        &["add", "--yes", tarball.to_str().unwrap()][..],
+        &["list"],
+        &["completion", "bash"],
+    ] {
+        let out = run_with_stdout(tmp.path(), args, full());
+        let err = stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {err}");
+        assert!(
+            err.starts_with("error: cannot write to standard output: ") && err.lines().count() == 1,
+            "{args:?}: {err}"
+        );
+    }
+    assert!(installed(tmp.path()).contains("unpakt-fixture-tool"));
 }
 
 // ── unpakt self ──────────────────────────────────────────────────────────────

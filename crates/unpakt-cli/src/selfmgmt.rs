@@ -16,6 +16,7 @@ use unpakt_core::http::Http;
 use unpakt_core::paths::Layout;
 
 use crate::confirm;
+use crate::console::say;
 
 const DEFAULT_REPO_URL: &str = "https://github.com/krotrn/unpakt";
 const INSTALL_DOCS: &str = "https://github.com/krotrn/unpakt#install";
@@ -530,7 +531,7 @@ fn remove_paths(paths: &[PathBuf], scope: Scope) -> Result<()> {
         }
     }
     for path in present {
-        println!("removed {}", path.display());
+        say!("removed {}", path.display());
     }
     Ok(())
 }
@@ -554,13 +555,13 @@ fn update(check: bool, yes: bool) -> Result<()> {
     let repo = repo_url();
     let latest = Latest::fetch(&http, &repo, tmp.path())?;
     let current = current_version();
-    println!("current: {current}");
-    println!("latest:  {}", latest.version);
+    say!("current: {current}");
+    say!("latest:  {}", latest.version);
     if check {
         return Ok(());
     }
     if !is_newer(&latest.version, &current) {
-        println!("already the latest");
+        say!("already the latest");
         return Ok(());
     }
     let version = &latest.version;
@@ -599,7 +600,7 @@ fn update(check: bool, yes: bool) -> Result<()> {
             if let Some(scope) = managed {
                 refresh_completions(&path, &host.completion_files(scope));
             }
-            println!("updated {} to {version}", path.display());
+            say!("updated {} to {version}", path.display());
         }
         Route::Binary(scope) => {
             let sudo = needs_sudo_to_place(&host.exe, Some(scope))?;
@@ -612,7 +613,7 @@ fn update(check: bool, yes: bool) -> Result<()> {
             let new = latest.fetch_asset(&http, &repo, &latest.binary_name(), tmp.path())?;
             place_file(&new, &host.exe, sudo)?;
             refresh_completions(&host.exe, &host.completion_files(scope));
-            println!("updated {} to {version}", host.exe.display());
+            say!("updated {} to {version}", host.exe.display());
         }
         Route::Source { prefix } => {
             if !on_path("cargo") {
@@ -648,8 +649,8 @@ fn update(check: bool, yes: bool) -> Result<()> {
             run_inherited(&mut cmd)?;
         }
         Route::Cargo => {
-            println!("unpakt was installed with cargo; update it with:");
-            println!("  cargo install --locked unpakt-cli");
+            say!("unpakt was installed with cargo; update it with:");
+            say!("  cargo install --locked unpakt-cli");
         }
         Route::Unknown => unreachable!("refused before the download"),
     }
@@ -682,7 +683,7 @@ fn uninstall(purge: bool, yes: bool) -> Result<()> {
     if purge {
         purge_data(&layout)?;
     } else {
-        println!(
+        say!(
             "kept installed apps and unpakt's data: {}, {}, {} (remove with --purge)",
             layout.data.display(),
             layout.config.display(),
@@ -725,7 +726,7 @@ fn remove_install(host: &Host, route: Route) -> Result<()> {
             path,
             managed: None,
         } => {
-            println!(
+            say!(
                 "unpakt runs from {}, which was not placed by the installer; delete that file yourself",
                 path.display()
             );
@@ -747,8 +748,8 @@ fn remove_install(host: &Host, route: Route) -> Result<()> {
             )?;
         }
         Route::Cargo => {
-            println!("unpakt was installed with cargo; remove it with:");
-            println!("  cargo uninstall unpakt-cli");
+            say!("unpakt was installed with cargo; remove it with:");
+            say!("  cargo uninstall unpakt-cli");
         }
         Route::Unknown => unreachable!("refused above"),
     }
@@ -765,12 +766,12 @@ fn purge_data(layout: &Layout) -> Result<()> {
         engine
             .remove(&app.id)
             .with_context(|| format!("cannot remove {}", app.id))?;
-        println!("removed {}", app.id);
+        say!("removed {}", app.id);
     }
     drop(engine);
     for dir in [&layout.data, &layout.config, &layout.cache] {
         match fs::remove_dir_all(dir) {
-            Ok(()) => println!("removed {}", dir.display()),
+            Ok(()) => say!("removed {}", dir.display()),
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => return Err(e).with_context(|| format!("cannot remove {}", dir.display())),
         }
@@ -800,7 +801,7 @@ fn drop_pacman_repo() -> Result<()> {
             .arg(&staged),
     )?;
     run_inherited(privileged("mv").arg("-f").arg(&staged).arg(PACMAN_CONF))?;
-    println!("removed the [unpakt] repository from {PACMAN_CONF}");
+    say!("removed the [unpakt] repository from {PACMAN_CONF}");
     Ok(())
 }
 

@@ -2,6 +2,8 @@ use unpakt_core::compat::Verdict;
 use unpakt_core::engine::{Check, InstallPlan, Route, UpdateInfo};
 use unpakt_core::manifest::{AppRecord, FileRecord, VersionRecord};
 
+use crate::console::say;
+
 const RUNNER_UPS: usize = 3;
 
 /// The installed label, followed by the package's own version string in
@@ -30,7 +32,7 @@ pub fn clean_lines(text: &str) -> String {
 
 pub fn print_summary(p: &InstallPlan) {
     for line in summary_lines(p) {
-        println!("{line}");
+        say!("{line}");
     }
 }
 
@@ -130,7 +132,7 @@ fn compat_lines(compat: Option<&Verdict>, native_hint: Option<&str>) -> Vec<Stri
 
 pub fn print_list(apps: &[AppRecord]) {
     for app in apps {
-        println!(
+        say!(
             "{}  {}  {}  {}  {}",
             clean(&app.id),
             clean(&app.current),
@@ -142,33 +144,33 @@ pub fn print_list(apps: &[AppRecord]) {
 }
 
 pub fn print_info(app: &AppRecord, versions: &[VersionRecord], files: &[FileRecord]) {
-    println!("id:      {}", app.id);
-    println!("name:    {}", clean(&app.name));
-    println!("format:  {}", app.format.as_str());
-    println!("backend: {}", app.backend);
-    println!("source:  {}", clean(&app.source.location));
-    println!("current: {}", clean(&app.current));
+    say!("id:      {}", app.id);
+    say!("name:    {}", clean(&app.name));
+    say!("format:  {}", app.format.as_str());
+    say!("backend: {}", app.backend);
+    say!("source:  {}", clean(&app.source.location));
+    say!("current: {}", clean(&app.current));
     for v in versions {
-        println!(
+        say!(
             "version: {}",
             clean(&version_text(&v.label, v.version.as_deref()))
         );
     }
     for f in files {
-        println!("file:    {}", clean(&f.path.display().to_string()));
+        say!("file:    {}", clean(&f.path.display().to_string()));
     }
 }
 
 pub fn print_checks(checks: &[Check]) {
     for c in checks {
         let mark = if c.ok { "[ok]" } else { "[!!]" };
-        println!("{mark} {}: {}", c.name, clean(&c.detail));
+        say!("{mark} {}: {}", c.name, clean(&c.detail));
     }
 }
 
 pub fn print_updates(updates: &[UpdateInfo]) {
     for u in updates {
-        println!("{}  {}  ->  {}", u.id, clean(&u.current), clean(&u.latest));
+        say!("{}  {}  ->  {}", u.id, clean(&u.current), clean(&u.latest));
     }
 }
 

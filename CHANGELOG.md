@@ -51,6 +51,10 @@ All notable changes to this project are documented here. The format follows
 - An app installed from a download URL is reported as `check failed`, not as up
   to date, when there is no network or the link is gone (404, 410 or a server
   error). `update` still updates the other apps and exits with status 1.
+- `unpakt list | head -1` no longer crashes, and `add`, `update`, `remove` and
+  `rollback` finish their work when nothing reads their output any more. Output
+  that cannot be written for another reason, such as a full disk, is reported
+  with exit status 1 after the work is done.
 
 ### Security
 

@@ -32,3 +32,8 @@ unpakt-core = { version = "0.3.0", path = "../unpakt-core" }
 [dev-dependencies]
 hex = "0.4.3"
 sha2 = "0.11.1"
+
+# These macros panic when a write fails; use `say!` and `note!` from console.rs.
+[lints.clippy]
+print_stdout = "deny"
+print_stderr = "deny"

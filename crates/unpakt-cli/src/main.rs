@@ -1,3 +1,4 @@
+mod console;
 mod output;
 mod selfmgmt;
 
@@ -8,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
 use clap::{CommandFactory, Parser, Subcommand};
+use console::{note, say};
 use output::clean_lines;
 use tracing_subscriber::EnvFilter;
 use unpakt_core::Error;
@@ -150,19 +152,20 @@ fn init_logging(verbose: u8) {
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
+        // Reporting a failed write would panic when stderr is closed.
+        .log_internal_errors(false)
         .init();
 }
 
 /// Asks `question` on stderr. Without a terminal there is nobody to ask, so
-/// the caller is told to pass `--yes`.
+/// the caller is told to pass `--yes`; so is one who could not see the question.
 fn confirm(verb: &str, question: &str) -> Result<()> {
-    if !std::io::stdin().is_terminal() {
+    if !std::io::stdin().is_terminal() || console::ask(format_args!("{question} [y/N] ")).is_err() {
         return Err(NeedsConfirmation(format!(
             "refusing to {verb} without confirmation; pass --yes"
         ))
         .into());
     }
-    eprint!("{question} [y/N] ");
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line)?;
     if matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
@@ -170,6 +173,18 @@ fn confirm(verb: &str, question: &str) -> Result<()> {
     } else {
         Err(NeedsConfirmation("aborted".into()).into())
     }
+}
+
+/// Asks whether to install the plan just printed. A plan that could not be
+/// shown cannot be agreed to.
+fn confirm_plan(question: &str) -> Result<()> {
+    if console::stdout_lost() {
+        return Err(NeedsConfirmation(
+            "refusing to install without showing what would be installed; pass --yes".into(),
+        )
+        .into());
+    }
+    confirm("install", question)
 }
 
 /// Interrupt policy. While nothing is being changed a signal ends the process
@@ -197,13 +212,13 @@ impl Interrupt {
         let (handler_cancel, handler_armed) = (cancel.clone(), Arc::clone(&armed));
         let installed = ctrlc::set_handler(move || {
             if !handler_armed.load(Ordering::SeqCst) || handler_cancel.is_cancelled() {
-                eprintln!("interrupted");
+                note!("interrupted");
                 std::process::exit(i32::from(EXIT_INTERRUPTED));
             }
             handler_cancel.cancel();
         });
         if let Err(e) = installed {
-            eprintln!("warning: cannot install the interrupt handler: {e}");
+            note!("warning: cannot install the interrupt handler: {e}");
         }
         Interrupt { cancel, armed }
     }
@@ -223,12 +238,12 @@ fn run(command: Command) -> Result<()> {
         .with_cancel(interrupt.cancel.clone())
         .with_progress(Arc::new(move |event| match event {
             Progress::WaitingForLock => {
-                eprintln!("waiting for another unpakt operation to finish…")
+                note!("waiting for another unpakt operation to finish…")
             }
-            Progress::WaitingForAuthorization => eprintln!("waiting for authorization…"),
+            Progress::WaitingForAuthorization => note!("waiting for authorization…"),
             Progress::SystemChange { .. } if !changing.swap(true, Ordering::SeqCst) => {
                 let verb = if removing { "removing" } else { "installing" };
-                eprintln!("{verb} with the system package manager…");
+                note!("{verb} with the system package manager…");
             }
             _ => {}
         }));
@@ -277,14 +292,14 @@ fn run(command: Command) -> Result<()> {
             } else {
                 "Install?"
             };
-            if !yes && let Err(e) = confirm("install", question) {
+            if !yes && let Err(e) = confirm_plan(question) {
                 engine.discard(plan);
                 return Err(e);
             }
             plan.native_consent = native;
             let _armed = interrupt.arm();
             let app = engine.install(plan)?;
-            println!("installed {} {}", app.id, app.current);
+            say!("installed {} {}", app.id, app.current);
         }
         Command::Inspect { input } => {
             let plan = engine.inspect(&input, AddOpts::default())?;
@@ -308,7 +323,7 @@ fn run(command: Command) -> Result<()> {
                 }
                 let _armed = interrupt.arm();
                 engine.forget(&id)?;
-                println!("forgot {id}");
+                say!("forgot {id}");
                 return Ok(());
             }
             if !yes {
@@ -321,7 +336,7 @@ fn run(command: Command) -> Result<()> {
             }
             let _armed = interrupt.arm();
             engine.remove(&id)?;
-            println!("removed {id}");
+            say!("removed {id}");
         }
         Command::Update {
             id,
@@ -351,10 +366,10 @@ fn run(command: Command) -> Result<()> {
                 output::print_updates(&found.updates);
                 if found.updates.is_empty() && found.failed.is_empty() {
                     match id.as_deref() {
-                        Some(id) => println!("{id} is up to date"),
-                        None if checkable > 0 => println!("all apps are up to date"),
-                        None if engine.list()?.is_empty() => println!("no apps installed"),
-                        None => println!("no apps with an update source"),
+                        Some(id) => say!("{id} is up to date"),
+                        None if checkable > 0 => say!("all apps are up to date"),
+                        None if engine.list()?.is_empty() => say!("no apps installed"),
+                        None => say!("no apps with an update source"),
                     }
                 }
                 report_failed_checks(&found.failed)?;
@@ -365,7 +380,7 @@ fn run(command: Command) -> Result<()> {
         Command::Rollback { id } => {
             let _armed = interrupt.arm();
             let label = engine.rollback(&id)?;
-            println!("{label}");
+            say!("{label}");
         }
         Command::Doctor => output::print_checks(&engine.doctor()),
         Command::Completion { .. } | Command::SelfCmd { .. } => {
@@ -378,7 +393,9 @@ fn run(command: Command) -> Result<()> {
 /// Generated from the command definition, so new commands and flags complete
 /// without editing a script.
 fn print_completion(shell: clap_complete::Shell) {
-    clap_complete::generate(shell, &mut Cli::command(), "unpakt", &mut std::io::stdout());
+    let mut script = Vec::new();
+    clap_complete::generate(shell, &mut Cli::command(), "unpakt", &mut script);
+    console::out(format_args!("{}", String::from_utf8_lossy(&script)));
 }
 
 /// Updates one app, or every app that has an update. One app failing does not
@@ -404,7 +421,7 @@ fn update_apps(
         return Ok(());
     }
     if engine.list()?.is_empty() {
-        println!("no apps installed");
+        say!("no apps installed");
         return Ok(());
     }
     let check = engine.check_updates(None)?;
@@ -412,13 +429,13 @@ fn update_apps(
     let mut refused = false;
     for app in engine.list()? {
         if let Some((_, e)) = check.failed.iter().find(|(f, _)| *f == app.id) {
-            eprintln!("{}: check failed: {}", app.id, clean_lines(&e.to_string()));
+            note!("{}: check failed: {}", app.id, clean_lines(&e.to_string()));
             failed += 1;
             continue;
         }
         let Some(info) = check.updates.iter().find(|u| u.id == app.id) else {
             if app.source.kind != SourceKind::LocalFile {
-                println!("{}: up to date", app.id);
+                say!("{}: up to date", app.id);
             }
             continue;
         };
@@ -435,7 +452,7 @@ fn update_apps(
         match outcome {
             Ok(new) => report_update(&app.id, &info.current, new),
             Err(Error::PackageKitUnavailable(_)) => {
-                println!("{}: skipped (PackageKit is not available)", app.id);
+                say!("{}: skipped (PackageKit is not available)", app.id);
             }
             Err(e) => {
                 refused |= matches!(
@@ -459,7 +476,7 @@ type NativeConfirmer = Box<dyn FnMut(&NativeConsent) -> bool>;
 fn native_confirmer(yes: bool) -> Option<NativeConfirmer> {
     if yes {
         return Some(Box::new(|consent| {
-            eprintln!("{}", clean_lines(&consent.message()));
+            note!("{}", clean_lines(&consent.message()));
             true
         }));
     }
@@ -467,8 +484,9 @@ fn native_confirmer(yes: bool) -> Option<NativeConfirmer> {
         return None;
     }
     Some(Box::new(|consent| {
-        eprintln!("{}", clean_lines(&consent.message()));
-        confirm("update", "Update system-wide?").is_ok()
+        // One question, so the answer always follows a consent text that was shown.
+        let question = format!("{}\nUpdate system-wide?", clean_lines(&consent.message()));
+        confirm("update", &question).is_ok()
     }))
 }
 
@@ -519,12 +537,12 @@ fn note_update_failure(id: &str, e: Error, failed: &mut usize) -> Result<()> {
     if matches!(e, Error::Interrupted) {
         return Err(e.into());
     }
-    eprintln!("error: {id}: {}", clean_lines(&format!("{e:#}")));
+    note!("error: {id}: {}", clean_lines(&format!("{e:#}")));
     if matches!(e, Error::NeedsAcceptance(_)) {
-        eprintln!("  run `unpakt update {id} --allow-risky` to accept them");
+        note!("  run `unpakt update {id} --allow-risky` to accept them");
     }
     if matches!(e, Error::NeedsConsent(_)) {
-        eprintln!("  run `unpakt update {id} --yes` to accept it");
+        note!("  run `unpakt update {id} --yes` to accept it");
     }
     *failed += 1;
     Ok(())
@@ -532,7 +550,7 @@ fn note_update_failure(id: &str, e: Error, failed: &mut usize) -> Result<()> {
 
 fn report_failed_checks(failed: &[(String, Error)]) -> Result<()> {
     for (id, e) in failed {
-        eprintln!("{id}: check failed: {}", clean_lines(&e.to_string()));
+        note!("{id}: check failed: {}", clean_lines(&e.to_string()));
     }
     if failed.is_empty() {
         Ok(())
@@ -543,8 +561,8 @@ fn report_failed_checks(failed: &[(String, Error)]) -> Result<()> {
 
 fn report_update(id: &str, old: &str, new: Option<String>) {
     match new {
-        Some(new) => println!("{id}: {old} -> {new}"),
-        None => println!("{id}: up to date"),
+        Some(new) => say!("{id}: {old} -> {new}"),
+        None => say!("{id}: up to date"),
     }
 }
 
@@ -572,22 +590,29 @@ fn main() -> ExitCode {
         Command::SelfCmd { action } => selfmgmt::run(action),
         command => run(command),
     };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
+    let code = match result {
+        Ok(()) => 0,
         Err(err) => {
             if err.is::<NeedsConfirmation>() {
-                eprintln!("{}", clean_lines(&err.to_string()));
+                note!("{}", clean_lines(&err.to_string()));
             } else {
-                eprintln!("error: {}", clean_lines(&format!("{err:#}")));
+                note!("error: {}", clean_lines(&format!("{err:#}")));
                 if matches!(err.downcast_ref::<Error>(), Some(Error::NeedsAcceptance(_))) {
-                    eprintln!("pass --allow-risky to accept them");
+                    note!("pass --allow-risky to accept them");
                 }
                 if matches!(err.downcast_ref::<Error>(), Some(Error::NeedsConsent(_))) {
-                    eprintln!("pass --yes to confirm");
+                    note!("pass --yes to confirm");
                 }
             }
-            ExitCode::from(exit_code(&err))
+            exit_code(&err)
         }
+    };
+    match console::stdout_error() {
+        Some(e) => {
+            note!("error: cannot write to standard output: {e}");
+            ExitCode::from(code.max(EXIT_ERROR))
+        }
+        None => ExitCode::from(code),
     }
 }
 

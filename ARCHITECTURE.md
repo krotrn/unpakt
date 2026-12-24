@@ -210,6 +210,13 @@ engine undoes its work, and a second one exits immediately. Exit codes: 1 for
 errors, 2 for refusals (including a declined confirmation), 130 for an
 interrupt.
 
+All output goes through `console.rs` (`say!` and `note!`; clippy denies
+`println!`, which panics when a write fails). A reader that goes away, as in
+`unpakt list | head -1`, never stops a command or makes it fail. Any other write
+failure, such as a full disk, is reported once the work is done, with exit code
+1. If the plan of an `add` or a question could not be written, unpakt does not
+ask; only `--yes` lets it go on.
+
 ## Packaging and distribution
 
 - `packaging/arch/`: `PKGBUILD` (installs both binaries, desktop file, metainfo,

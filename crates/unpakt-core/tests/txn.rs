@@ -211,6 +211,7 @@ fn journaled_txn_records_before_acting_and_cleans_up() {
     assert_eq!(files.len(), 1);
     let text = fs::read_to_string(files[0].path()).unwrap();
     assert!(text.contains("Restore") && text.contains("RemoveNew"));
+    txn.persist().unwrap();
     txn.commit();
     assert_eq!(fs::read_dir(&jdir).unwrap().count(), 0);
     no_leftovers(root.path());
@@ -248,6 +249,7 @@ fn failed_purge_after_commit_keeps_new_files_and_the_journal() {
     let mut txn = Txn::journaled(Cancel::new(), &jdir, intent()).unwrap();
     txn.write(&a, b"new", 0o644).unwrap();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+    txn.persist().unwrap();
     txn.commit();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(fs::read(&a).unwrap(), b"new");

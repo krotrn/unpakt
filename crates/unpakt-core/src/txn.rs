@@ -2,6 +2,7 @@ use crate::cancel::Cancel;
 use crate::error::{Error, IoResultExt, Result};
 use crate::journal::{Intent, Journal};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
@@ -73,10 +74,24 @@ pub(crate) enum Undo {
     RestoreLink { link: PathBuf, target: PathBuf },
 }
 
+impl Undo {
+    /// The path the step changed.
+    fn changed(&self) -> &Path {
+        match self {
+            Undo::RemoveDir(p) | Undo::RemoveNew(p) => p,
+            Undo::Restore { orig, .. } => orig,
+            Undo::Rename { to, .. } => to,
+            Undo::RestoreLink { link, .. } => link,
+        }
+    }
+}
+
 /// A set of filesystem changes that are undone when dropped unless committed.
 pub struct Txn {
     log: Vec<Undo>,
     committed: bool,
+    /// Whether every step so far would survive a power cut.
+    persisted: bool,
     cancel: Cancel,
     journal: Option<Journal>,
 }
@@ -98,6 +113,7 @@ impl Txn {
         Txn {
             log: Vec::new(),
             committed: false,
+            persisted: true,
             cancel,
             journal: None,
         }
@@ -116,6 +132,7 @@ impl Txn {
         if let Some(j) = &mut self.journal {
             j.record(&step)?;
         }
+        self.persisted = false;
         self.log.push(step);
         Ok(())
     }
@@ -291,9 +308,38 @@ impl Txn {
         })
     }
 
+    /// Makes every change so far survive a power cut. Call it before recording
+    /// the outcome in the manifest: a manifest that reaches the disk first
+    /// would vouch for files that never did.
+    ///
+    /// Unpacked trees can hold thousands of files, so this flushes the
+    /// filesystems they are on once instead of each file.
+    pub fn persist(&mut self) -> Result<()> {
+        let mut flushed = BTreeSet::new();
+        for path in self.log.iter().filter_map(|step| step.changed().parent()) {
+            let dir = match fs::File::open(path) {
+                Ok(dir) => dir,
+                // A later step moved it away; that step names where it was.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e).at(path),
+            };
+            if flushed.insert(dir.metadata().at(path)?.dev()) {
+                rustix::fs::syncfs(&dir)
+                    .map_err(std::io::Error::from)
+                    .at(path)?;
+            }
+        }
+        self.persisted = true;
+        Ok(())
+    }
+
     /// Keeps all changes and discards backups. The journal goes away only if
     /// every backup was purged; otherwise it stays so recovery can finish.
     pub fn commit(mut self) {
+        debug_assert!(
+            self.persisted || self.journal.is_none(),
+            "persist a journaled transaction before committing it"
+        );
         self.committed = true;
         let steps = std::mem::take(&mut self.log);
         if purge(&steps)
@@ -390,6 +436,44 @@ impl Drop for Txn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn journaled(dir: &Path) -> Txn {
+        let intent = Intent {
+            app: "a".into(),
+            expect: crate::journal::Expect::Absent,
+        };
+        Txn::journaled(Cancel::new(), dir, intent).unwrap()
+    }
+
+    #[test]
+    fn persist_covers_every_kind_of_step() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut txn = journaled(root);
+        txn.create_dir_all(&root.join("a/b")).unwrap();
+        txn.create_dir_new(&root.join("staging")).unwrap();
+        txn.rename(&root.join("staging"), &root.join("done"))
+            .unwrap();
+        txn.write(&root.join("a/file"), b"x", 0o644).unwrap();
+        txn.write(&root.join("a/file"), b"y", 0o644).unwrap();
+        txn.symlink_swap(Path::new("done"), &root.join("current"))
+            .unwrap();
+        txn.remove_dir_all(&root.join("a")).unwrap();
+        txn.persist().unwrap();
+        txn.commit();
+        assert!(root.join("done").is_dir() && !root.join("a").exists());
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "persist")]
+    fn a_journaled_change_cannot_be_committed_unpersisted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut txn = journaled(tmp.path());
+        txn.persist().unwrap();
+        txn.write(&tmp.path().join("late"), b"x", 0o644).unwrap();
+        txn.commit();
+    }
 
     #[test]
     fn undo_restore_drops_backup_linked_to_orig() {

@@ -567,6 +567,7 @@ fn crash_during_backup_purge_is_finished() {
     )
     .unwrap();
     txn.write(&file, b"new", 0o755).unwrap();
+    txn.persist().unwrap();
     set_mode(&layout.bin, 0o555);
     txn.commit();
     set_mode(&layout.bin, 0o755);
@@ -633,6 +634,7 @@ fn leftovers_of_a_finished_operation_do_not_block_others() {
     )
     .unwrap();
     txn.remove_dir_all(&old).unwrap();
+    txn.persist().unwrap();
     set_mode(&layout.apps, 0o555);
     txn.commit();
     let first = engine.recover();

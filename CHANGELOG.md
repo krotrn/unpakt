@@ -28,6 +28,8 @@ All notable changes to this project are documented here. The format follows
 - `get.sh` installs the command line for your user when the system has no `sudo`
   or `doas`, instead of stopping. It still stops when the unpakt package is
   already installed, because updating that needs root.
+- A power cut soon after an install or update no longer leaves an app whose files
+  are empty while unpakt calls it installed.
 
 ### Security
 

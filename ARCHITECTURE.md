@@ -130,10 +130,16 @@ sequenceDiagram
         E->>J: record undo step, fsync
         E->>F: apply the change
     end
+    E->>F: flush the filesystems it changed
     E->>M: commit rows (one SQLite transaction)
     E->>F: commit: purge backups
     E->>J: journal removed
 ```
+
+`Engine::finish` owns the last steps. The flush (`Txn::persist`) comes before the
+manifest commit, which SQLite makes durable on its own: otherwise a power cut
+could keep the record of an app and lose its files. `scripts/power_cut.sh`
+simulates one on a scratch ext4 image.
 
 Crash recovery (`recover.rs`) runs under the lock at the start of every mutating
 operation. For each journal it compares the manifest with the intent. If the

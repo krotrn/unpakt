@@ -39,6 +39,10 @@ Run `make check` before you open a pull request. `make gui-smoke` runs
 `dbus-run-session`, so build first and have a display (or a virtual one such as
 `xvfb-run`) available.
 
+`sudo scripts/power_cut.sh target/debug/unpakt` cuts the power (simulated, on a
+scratch disk image) after an install and a removal. Run it when you touch
+`txn.rs`, `journal.rs` or `Engine::finish`.
+
 The tests need no root and no network. They install into temporary
 directories (through `UNPAKT_ROOT` and explicit layouts) and talk to local
 fake servers, never to GitHub. The script tests under `scripts/tests` run with

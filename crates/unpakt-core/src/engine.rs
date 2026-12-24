@@ -598,6 +598,23 @@ impl Engine {
         )
     }
 
+    /// Finishes a change: makes its files durable, lets `record` write the
+    /// outcome to the manifest, then drops the backups. Until `record` succeeds
+    /// everything is undone on failure. The order matters after a power cut:
+    /// the manifest must never vouch for files that did not reach the disk.
+    fn finish(
+        &mut self,
+        mut txn: Txn,
+        record: impl FnOnce(&mut Manifest) -> Result<()>,
+    ) -> Result<()> {
+        txn.persist()?;
+        txn.cancel().check()?;
+        record(&mut self.manifest)?;
+        txn.commit();
+        self.refresh_desktop_database();
+        Ok(())
+    }
+
     /// Takes the write lock and fails if `app` is no longer what the caller
     /// read before it started working. Returns the versions and files as
     /// they are under the lock; those read earlier may be stale.
@@ -1081,11 +1098,9 @@ impl Engine {
         if let Some(accepted) = &accepted {
             options.push(("compat.accepted", accepted));
         }
-        txn.cancel().check()?;
-        self.manifest
-            .commit_install_with(&app, &version, &integration.files, &options, &[])?;
-        txn.commit();
-        self.refresh_desktop_database();
+        self.finish(txn, |manifest| {
+            manifest.commit_install_with(&app, &version, &integration.files, &options, &[])
+        })?;
         Ok(app)
     }
 
@@ -1381,16 +1396,15 @@ impl Engine {
             .map(|text| ("compat.accepted", text))
             .into_iter()
             .collect();
-        txn.cancel().check()?;
-        self.manifest.commit_install_with(
-            &record,
-            &version,
-            &integration.files,
-            &options,
-            &pruned_labels,
-        )?;
-        txn.commit();
-        self.refresh_desktop_database();
+        self.finish(txn, |manifest| {
+            manifest.commit_install_with(
+                &record,
+                &version,
+                &integration.files,
+                &options,
+                &pruned_labels,
+            )
+        })?;
         Ok(Some(label))
     }
 
@@ -1469,12 +1483,9 @@ impl Engine {
             },
             &mut txn,
         )?;
-        self.cancel.check()?;
-        self.manifest
-            .set_current(id, &target.label, &integration.files)?;
-        txn.commit();
-        self.refresh_desktop_database();
-        Ok(())
+        self.finish(txn, |manifest| {
+            manifest.set_current(id, &target.label, &integration.files)
+        })
     }
 
     pub fn list(&self) -> Result<Vec<AppRecord>> {
@@ -1504,11 +1515,7 @@ impl Engine {
         if std::fs::symlink_metadata(&dir).is_ok() {
             txn.remove_dir_all(&dir)?;
         }
-        self.cancel.check()?;
-        self.manifest.remove(id)?;
-        txn.commit();
-        self.refresh_desktop_database();
-        Ok(())
+        self.finish(txn, |manifest| manifest.remove(id))
     }
 
     /// Drops the record of a system-wide app and leaves its package installed.

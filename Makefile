@@ -11,7 +11,7 @@ test:
 lint:
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets --locked -- -D warnings
-	shellcheck get.sh install.sh packaging/*/*.sh packaging/appimage/AppRun
+	shellcheck get.sh install.sh scripts/power_cut.sh packaging/*/*.sh packaging/appimage/AppRun
 
 fmt:
 	cargo fmt --all

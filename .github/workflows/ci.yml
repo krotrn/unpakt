@@ -36,7 +36,7 @@ jobs:
           args: -color
 
       - name: Shell scripts (shellcheck)
-        run: shellcheck get.sh install.sh packaging/*/*.sh packaging/appimage/AppRun scripts/pk-e2e/*.sh
+        run: shellcheck get.sh install.sh packaging/*/*.sh packaging/appimage/AppRun scripts/pk-e2e/*.sh scripts/power_cut.sh
 
       - name: Script tests (release scripts, get.sh)
         run: python3 -m unittest discover -s scripts/tests -v

@@ -44,6 +44,10 @@ All notable changes to this project are documented here. The format follows
   `%post -p /sbin/ldconfig`, with its arguments, and `%preuntrans` and
   `%postuntrans`. For such a package unpakt could say "It has no install
   scripts". A `.deb`'s `config` script is listed too.
+- The program picked from a tarball is the one its desktop file starts, or the
+  one named like the app in any spelling (`MongoDB Compass` for
+  `mongodb-compass`). Crash handlers and `chrome-sandbox` are no longer picked
+  over the app; `--entry` still accepts them.
 
 ### Security
 

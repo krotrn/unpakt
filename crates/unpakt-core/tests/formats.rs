@@ -161,6 +161,108 @@ fn tarball_launcher_beside_its_helper_is_the_entry() {
     assert_eq!(p.entries[0].path, Path::new("discord"));
 }
 
+/// The entries of a tarball `name` holding executables at `programs`, best
+/// first, and a root desktop file running `exec`, if given.
+fn ranked_programs(name: &str, programs: &[(&str, &[u8])], exec: Option<&str>) -> Vec<String> {
+    let tmp = tempfile::tempdir().unwrap();
+    let desktop = exec.map(|e| format!("[Desktop Entry]\nType=Application\nExec={e}\n"));
+    let mut entries: Vec<E> = programs
+        .iter()
+        .map(|(path, data)| E::File(path, data, 0o755))
+        .collect();
+    if let Some(text) = &desktop {
+        entries.push(E::File("app.desktop", text.as_bytes(), 0o644));
+    }
+    let path = build_tarball(tmp.path(), name, Comp::Gz, &entries);
+    let ranked = inspect(&path).unwrap().entries;
+    ranked
+        .iter()
+        .map(|e| e.path.to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn tarball_entry_matches_the_name_in_any_spelling() {
+    assert_eq!(
+        ranked_programs(
+            "mongodb-compass-1.40.4-linux-x64.tar.gz",
+            &[("bin/tool", ELF), ("MongoDB Compass", ELF)],
+            None,
+        )[0],
+        "MongoDB Compass"
+    );
+    // The exact spelling still wins: `foo` is often the wrapper for `Foo`.
+    assert_eq!(
+        ranked_programs(
+            "foo-1.0.tar.gz",
+            &[("Foo", ELF), ("foo", b"#!/bin/sh\n")],
+            None,
+        ),
+        ["foo", "Foo"]
+    );
+}
+
+#[test]
+fn tarball_entry_is_the_program_of_the_desktop_file() {
+    for exec in [
+        "LongProgramName %U",
+        "/opt/lpn/LongProgramName %U",
+        "\"/opt/l p/LongProgramName\"",
+    ] {
+        assert_eq!(
+            ranked_programs(
+                "lpn-1.0-linux-x64.tar.gz",
+                &[("crashy", ELF), ("bin/lpn", ELF), ("LongProgramName", ELF)],
+                Some(exec),
+            )[0],
+            "LongProgramName",
+            "{exec}"
+        );
+    }
+    // A program that is not in the tarball changes nothing.
+    assert_eq!(
+        ranked_programs(
+            "lpn-1.0.tar.gz",
+            &[("crashy", ELF), ("bin/lpn", ELF)],
+            Some("AppRun %U"),
+        )[0],
+        "bin/lpn"
+    );
+    // Of several programs with that name the usual ranking decides.
+    assert_eq!(
+        ranked_programs(
+            "x-1.0.tar.gz",
+            &[("lib/lpn", ELF), ("bin/lpn", ELF)],
+            Some("lpn"),
+        )[0],
+        "bin/lpn"
+    );
+}
+
+#[test]
+fn well_known_helpers_rank_last_but_stay_selectable() {
+    for helper in [
+        "chrome-sandbox",
+        "chrome_crashpad_handler",
+        "crashhandler",
+        "UnityCrashHandler64",
+        "crashreporter",
+    ] {
+        assert_eq!(
+            ranked_programs(
+                "app-1.0.tar.gz",
+                &[(helper, ELF), ("TheRealProgramWithALongName", ELF)],
+                None,
+            ),
+            ["TheRealProgramWithALongName", helper]
+        );
+        assert_eq!(
+            ranked_programs("app-1.0.tar.gz", &[(helper, ELF)], None),
+            [helper]
+        );
+    }
+}
+
 #[test]
 fn refuses_source_tarball() {
     let tmp = tempfile::tempdir().unwrap();

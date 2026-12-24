@@ -93,7 +93,8 @@ show a review step in between, or drop the plan with `Engine::discard`.
    renames it into place, refusing absolute and `..` paths.
 6. Defaults (`Engine::inspect`). The app id is the slug of the name (or
    `--id`); the label is the version, or a SHA-256 prefix when the package has
-   none; the entry is `--entry` or the best candidate; the command name comes
+   none; the entry is `--entry` or the best candidate (the program the bundled
+   desktop file starts, then by name and place); the command name comes
    from the bundled desktop file or the entry, falling back to the id.
 7. Transaction and journal, then desktop integration and the manifest write,
    described next.

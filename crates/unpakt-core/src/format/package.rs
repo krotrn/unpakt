@@ -6,14 +6,16 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use super::stream::{DataSource, StreamKind, for_each_entry};
-use super::tree::{Record, RecordKind, candidates, find_icon, icon_ext, sort_candidates};
+use super::tree::{
+    Record, RecordKind, candidates, find_icon, icon_ext, prefer_program, sort_candidates,
+};
 use crate::cancel::Cancel;
 use crate::compat::elf::{ElfFacts, MAX_ELF_BYTES};
 use crate::desktop::{DesktopEntry, exec_argv0};
 use crate::error::{Error, Result};
 use crate::model::{
-    Arch, Artifact, EntryCandidate, ExecKind, FormatKind, Icon, NEUTRAL_ARCHES, PackageFamily,
-    PackageMeta, Payload, PayloadIndex, Script,
+    Arch, Artifact, ExecKind, FormatKind, Icon, NEUTRAL_ARCHES, PackageFamily, PackageMeta,
+    Payload, PayloadIndex, Script,
 };
 use crate::naming::{parse_file_name, slug};
 
@@ -114,30 +116,11 @@ pub(crate) fn inspect_package(
     let items: Vec<(PathBuf, &Record)> = records.iter().map(|r| (r.path.clone(), r)).collect();
     let mut entries = candidates(&items, &name);
 
-    if let Some(resolved) = desktop_value("Exec")
+    if let Some(program) = desktop_value("Exec")
         .and_then(exec_argv0)
         .and_then(|argv0| resolve_exec(&index, &argv0))
     {
-        let head = records
-            .iter()
-            .find(|r| r.path == resolved)
-            .and_then(|r| match &r.kind {
-                RecordKind::File { head, .. } => Some(head),
-                _ => None,
-            });
-        let kind = match head {
-            Some(h) if h.starts_with(b"\x7fELF") => Some(ExecKind::Elf),
-            Some(h) if h.starts_with(b"#!") => Some(ExecKind::Script),
-            _ => None,
-        };
-        if let Some(kind) = kind {
-            entries.retain(|e| e.path != resolved);
-            entries.push(EntryCandidate {
-                path: resolved,
-                kind,
-                score: i32::MAX,
-            });
-        }
+        prefer_program(&items, &mut entries, &program);
     }
     if entries.is_empty() {
         return Err(Error::Refused("no executable found".into()));

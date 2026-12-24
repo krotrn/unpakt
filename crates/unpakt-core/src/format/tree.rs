@@ -15,6 +15,14 @@ const SOURCE_MARKERS: [&str; 9] = [
     "go.mod",
 ];
 const PENALISED_DIRS: [&str; 5] = ["lib", "libexec", "share", "test", "tests"];
+/// Programs that browser engines and crash reporters put beside an app, spelled
+/// without separators.
+const HELPERS: [&str; 4] = [
+    "chromesandbox",
+    "crashhandler",
+    "crashpadhandler",
+    "crashreporter",
+];
 const ICON_EXTS: [&str; 3] = ["png", "svg", "xpm"];
 
 /// What the first pass learned about one archive entry.
@@ -59,11 +67,7 @@ pub(crate) fn candidates(items: &[(PathBuf, &Record)], name: &str) -> Vec<EntryC
         if mode & 0o111 == 0 || is_shared_library(rel) {
             continue;
         }
-        let kind = if head.starts_with(b"\x7fELF") {
-            ExecKind::Elf
-        } else if head.starts_with(b"#!") {
-            ExecKind::Script
-        } else {
+        let Some(kind) = exec_kind(head) else {
             continue;
         };
         out.push(EntryCandidate {
@@ -75,18 +79,64 @@ pub(crate) fn candidates(items: &[(PathBuf, &Record)], name: &str) -> Vec<EntryC
     out
 }
 
+fn exec_kind(head: &[u8]) -> Option<ExecKind> {
+    if head.starts_with(b"\x7fELF") {
+        Some(ExecKind::Elf)
+    } else if head.starts_with(b"#!") {
+        Some(ExecKind::Script)
+    } else {
+        None
+    }
+}
+
+/// Ranks `program`, which the bundled desktop file starts, above every other
+/// entry. Does nothing when it is not an executable file of the package.
+pub(crate) fn prefer_program(
+    items: &[(PathBuf, &Record)],
+    entries: &mut Vec<EntryCandidate>,
+    program: &Path,
+) {
+    let kind = items
+        .iter()
+        .find(|(rel, _)| rel == program)
+        .and_then(|(_, record)| match &record.kind {
+            RecordKind::File { head, .. } => exec_kind(head),
+            _ => None,
+        });
+    if let Some(kind) = kind {
+        entries.retain(|e| e.path != program);
+        entries.push(EntryCandidate {
+            path: program.to_path_buf(),
+            kind,
+            score: i32::MAX,
+        });
+    }
+}
+
+fn is_helper(stem_slug: &str) -> bool {
+    let name = stem_slug.replace('-', "");
+    HELPERS.iter().any(|h| name.contains(h))
+}
+
 fn score(rel: &Path, kind: ExecKind, wanted: &str) -> i32 {
     let mut score = 0;
     let stem = rel
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let stem_slug = slug(&stem);
     if !wanted.is_empty() {
         if stem == wanted {
+            // Beats `Foo` beside it: `foo` is often the wrapper that starts it.
+            score += 65;
+        } else if stem_slug == wanted {
             score += 50;
-        } else if stem.starts_with(wanted) {
+        } else if stem_slug.starts_with(wanted) {
             score += 25;
         }
+    }
+    if is_helper(&stem_slug) {
+        score -= 30;
     }
     if rel
         .parent()

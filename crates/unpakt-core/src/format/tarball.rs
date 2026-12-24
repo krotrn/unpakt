@@ -7,13 +7,13 @@ use tar::EntryType;
 
 use super::tree::{
     Record, RecordKind, candidates, find_icon, has_source_marker, icon_ext, is_desktop_location,
-    sort_candidates,
+    prefer_program, sort_candidates,
 };
 use super::{Confidence, FormatPlugin, is_tar_file, open_tar, refuse_pax_sparse};
 use crate::cancel::Cancel;
-use crate::desktop::DesktopEntry;
+use crate::desktop::{DesktopEntry, exec_argv0};
 use crate::error::{Error, Result};
-use crate::model::{Artifact, ExecKind, FormatKind, Icon, Payload};
+use crate::model::{Artifact, EntryCandidate, ExecKind, FormatKind, Icon, Payload};
 use crate::naming::{parse_file_name, slug};
 
 const MAX_DESKTOP_BYTES: u64 = 256 * 1024;
@@ -95,6 +95,15 @@ impl FormatPlugin for Tarball {
             return Err(Error::Refused("no executable found".into()));
         }
         sort_candidates(&mut entries);
+        if let Some(program) = desktop_entry
+            .as_ref()
+            .and_then(|d| d.get("Exec"))
+            .and_then(exec_argv0)
+            .and_then(|argv0| find_program(&entries, &argv0))
+        {
+            prefer_program(&items, &mut entries, &program);
+            sort_candidates(&mut entries);
+        }
 
         let icon_path = find_icon(
             &items,
@@ -124,6 +133,17 @@ impl FormatPlugin for Tarball {
             package: None,
         })
     }
+}
+
+/// The best of the sorted `entries` with the file name of a desktop `Exec`
+/// program. Its folder says nothing: it is where the vendor expects the app to
+/// be installed.
+fn find_program(entries: &[EntryCandidate], argv0: &str) -> Option<PathBuf> {
+    let name = Path::new(argv0).file_name()?;
+    entries
+        .iter()
+        .find(|e| e.path.file_name() == Some(name))
+        .map(|e| e.path.clone())
 }
 
 fn unsafe_path(what: impl std::fmt::Display) -> Error {

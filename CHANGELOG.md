@@ -58,6 +58,8 @@ All notable changes to this project are documented here. The format follows
 - The desktop app checks for updates again after a rollback, so "Update
   available" appears without a restart, and it no longer shows an old update for
   an app that was just updated.
+- An app whose name has no Latin letters or digits (`微信`) can be added without
+  `--id`: the id comes from the package name, or from the file name.
 
 ### Security
 

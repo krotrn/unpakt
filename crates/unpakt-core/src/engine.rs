@@ -29,7 +29,7 @@ use crate::model::{
     Artifact, EntryCandidate, FormatKind, Icon, PackageFamily, Payload, PayloadIndex, Release,
     SourceCfg, SourceKind,
 };
-use crate::naming::{slug, validate_command, version_label};
+use crate::naming::{derive_id, slug, validate_command, version_label};
 use crate::packagekit::dbus::Dbus;
 use crate::packagekit::journal::{NativeJournal, recover_native};
 use crate::packagekit::{PackageKit, Unavailable};
@@ -867,13 +867,12 @@ impl Engine {
                 }
                 id.clone()
             }
-            None => {
-                let id = slug(&payload.name);
-                if id.is_empty() {
-                    return Err(Error::Refused("cannot derive an app id; pass --id".into()));
-                }
-                id
-            }
+            None => derive_id(
+                &payload.name,
+                payload.package.as_ref().map(|meta| meta.name.as_str()),
+                &artifact.file_name,
+            )
+            .ok_or_else(|| Error::Refused("cannot derive an app id; pass --id".into()))?,
         };
 
         let label_version = match source.kind {

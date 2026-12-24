@@ -88,6 +88,71 @@ fn validate(desktop: &Path) {
     );
 }
 
+fn inspected_id(input: &Path, opts: AddOpts) -> unpakt_core::Result<String> {
+    let root = tempfile::tempdir().unwrap();
+    let plan = engine(root.path()).inspect(input.to_str().unwrap(), opts)?;
+    Ok(plan.plan.id)
+}
+
+const WECHAT_DESKTOP: &[u8] =
+    "[Desktop Entry]\nType=Application\nName=微信\nExec=wechat\n".as_bytes();
+
+fn wechat_deb(dir: &Path, package: &str, file_name: &str) -> PathBuf {
+    let control = format!(
+        "Package: {package}\nVersion: 1.0\nArchitecture: all\nMaintainer: t <t@example.org>\n"
+    );
+    common::build_deb(
+        dir,
+        file_name,
+        &control,
+        &[],
+        &[
+            E::File("usr/bin/wechat", ELF, 0o755),
+            E::File("usr/share/applications/w.desktop", WECHAT_DESKTOP, 0o644),
+        ],
+    )
+}
+
+#[test]
+fn id_falls_back_to_the_package_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let deb = wechat_deb(tmp.path(), "wechatx", "download_1.0_all.deb");
+    assert_eq!(inspected_id(&deb, AddOpts::default()).unwrap(), "wechatx");
+    let named = AddOpts {
+        id: Some("mine".into()),
+        ..AddOpts::default()
+    };
+    assert_eq!(inspected_id(&deb, named).unwrap(), "mine");
+}
+
+#[test]
+fn id_falls_back_to_the_file_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tarball = build_tarball(
+        tmp.path(),
+        "WeChat-4.0-linux-x86_64.tar.gz",
+        Comp::Gz,
+        &[
+            E::File("wechat", ELF, 0o755),
+            E::File("w.desktop", WECHAT_DESKTOP, 0o644),
+        ],
+    );
+    assert_eq!(
+        inspected_id(&tarball, AddOpts::default()).unwrap(),
+        "wechat"
+    );
+    let deb = wechat_deb(tmp.path(), "微信", "WeChat_4.0_all.deb");
+    assert_eq!(inspected_id(&deb, AddOpts::default()).unwrap(), "wechat");
+}
+
+#[test]
+fn id_is_never_made_of_a_file_extension() {
+    let tmp = tempfile::tempdir().unwrap();
+    let deb = wechat_deb(tmp.path(), "微信", "微信.deb");
+    let e = inspected_id(&deb, AddOpts::default()).unwrap_err();
+    assert!(e.to_string().contains("pass --id"), "{e}");
+}
+
 fn install_and_remove(artifact: &Path, root: &Path, id: &str, command: &str) {
     let mut engine = engine(root);
     let layout = engine.layout().clone();

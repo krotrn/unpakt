@@ -15,6 +15,14 @@ const EXTENSIONS: &[&str] = &[
     ".tbz2",
     ".tar",
 ];
+const PACKAGE_EXTENSIONS: &[&str] = &[
+    ".deb",
+    ".rpm",
+    ".pkg.tar.zst",
+    ".pkg.tar.xz",
+    ".pkg.tar.gz",
+    ".pkg.tar",
+];
 const NOISE: &[&str] = &[
     "x86_64", "amd64", "x64", "aarch64", "arm64", "linux", "gnu", "musl", "x86", "64", "static",
     "portable",
@@ -25,13 +33,17 @@ fn version_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"^v?\d+(\.\d+)+[0-9A-Za-z.+-]*$").expect("static regex"))
 }
 
-/// Splits a release file name into an app name and an optional version.
-pub fn parse_file_name(name: &str) -> (String, Option<String>) {
+fn strip_extension<'a>(name: &'a str, extensions: &[&str]) -> &'a str {
     let lower = name.to_ascii_lowercase();
-    let stem = EXTENSIONS
+    extensions
         .iter()
         .find(|ext| lower.ends_with(*ext))
-        .map_or(name, |ext| &name[..name.len() - ext.len()]);
+        .map_or(name, |ext| &name[..name.len() - ext.len()])
+}
+
+/// Splits a release file name into an app name and an optional version.
+pub fn parse_file_name(name: &str) -> (String, Option<String>) {
+    let stem = strip_extension(name, EXTENSIONS);
 
     let tokens: Vec<&str> = stem
         .split(['-', '_'])
@@ -66,6 +78,16 @@ pub fn slug(name: &str) -> String {
         }
     }
     out.trim_matches('-').to_string()
+}
+
+/// The app id for a display name. A name without any ASCII letter or digit has
+/// no slug, so the package name and then the name in the file name stand in.
+pub fn derive_id(name: &str, package: Option<&str>, file_name: &str) -> Option<String> {
+    let (from_file, _) = parse_file_name(strip_extension(file_name, PACKAGE_EXTENSIONS));
+    [name, package.unwrap_or_default(), &from_file]
+        .into_iter()
+        .map(slug)
+        .find(|id| !id.is_empty())
 }
 
 /// A command name must be a single plain path component, so that joining it
@@ -134,6 +156,35 @@ mod tests {
         assert_eq!(slug("Obsidian"), "obsidian");
         assert_eq!(slug("My App!"), "my-app");
         assert_eq!(slug("--Foo__Bar--"), "foo-bar");
+    }
+    #[test]
+    fn ids() {
+        assert_eq!(
+            derive_id("My App!", Some("pkg"), "f.deb").as_deref(),
+            Some("my-app")
+        );
+        assert_eq!(
+            derive_id("微信 4", Some("pkg"), "f.deb").as_deref(),
+            Some("4")
+        );
+        assert_eq!(
+            derive_id("微信", Some("pkg"), "f.deb").as_deref(),
+            Some("pkg")
+        );
+        for (file, expected) in [
+            ("WeChat-4.0-x86_64.AppImage", Some("wechat")),
+            ("wechat-4.0-1.x86_64.rpm", Some("wechat")),
+            ("微信.deb", None),
+            ("微信-4.0-1-x86_64.pkg.tar.zst", None),
+            ("微信.pkg.tar.zst", None),
+            ("微信.tar.gz", None),
+        ] {
+            assert_eq!(
+                derive_id("微信", Some("微信"), file).as_deref(),
+                expected,
+                "{file}"
+            );
+        }
     }
     #[test]
     fn command_names() {

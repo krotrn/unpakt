@@ -150,7 +150,7 @@ fn read_contents(
     let files: Files = fs.files().map(|n| (normalize(&n.fullpath), n)).collect();
     let mut warnings = Vec::new();
 
-    let desktop_text = root_desktop_file(&files)
+    let desktop_text = root_desktop_file(&files, &mut warnings)
         .map(|node| read_text(&fs, node))
         .transpose()?;
     let mut entry = None;
@@ -201,17 +201,31 @@ fn normalize(path: &Path) -> PathBuf {
         .collect()
 }
 
-fn root_desktop_file<'a>(files: &Files<'a>) -> Option<&'a Node<SquashfsFileReader>> {
+/// The desktop entry at the image root, which build tools such as linuxdeploy
+/// make a link into `usr/share/applications`. A regular file wins over a link.
+fn root_desktop_file<'a>(
+    files: &Files<'a>,
+    warnings: &mut Vec<String>,
+) -> Option<&'a Node<SquashfsFileReader>> {
     let mut found: Vec<_> = files
         .iter()
         .filter(|(p, n)| {
             p.components().count() == 1
                 && p.extension().is_some_and(|e| e == "desktop")
-                && matches!(n.inner, InnerNode::File(_))
+                && matches!(n.inner, InnerNode::File(_) | InnerNode::Symlink(_))
         })
+        .map(|(p, n)| (matches!(n.inner, InnerNode::Symlink(_)), p))
         .collect();
-    found.sort_by(|a, b| a.0.cmp(b.0));
-    found.first().map(|(_, n)| **n)
+    found.sort();
+    for (_, path) in found {
+        let why = match resolve(files, path.clone()) {
+            Ok(node) if matches!(node.inner, InnerNode::File(_)) => return Some(node),
+            Ok(node) => format!("{} is not a regular file", node.fullpath.display()),
+            Err(why) => why,
+        };
+        warnings.push(format!("ignoring desktop file {}: {why}", path.display()));
+    }
+    None
 }
 
 fn read_text(fs: &FilesystemReader, node: &Node<SquashfsFileReader>) -> Result<String> {

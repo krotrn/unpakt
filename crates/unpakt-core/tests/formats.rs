@@ -291,6 +291,80 @@ fn appimage_desktop_and_symlinked_icon() {
     assert!(p.warnings.is_empty());
 }
 
+const NICE_DESKTOP: &[u8] =
+    b"[Desktop Entry]\nType=Application\nName=Nice App\nIcon=nice\nX-AppImage-Version=4.5\nMimeType=text/plain;\nExec=nice\n";
+
+#[test]
+fn appimage_desktop_reached_through_links() {
+    // linuxdeploy keeps the real file under usr/share and links it at the root.
+    let d = tempfile::tempdir().unwrap();
+    let path = build_appimage(
+        d.path(),
+        "nice.AppImage",
+        &[
+            E::File("usr/share/applications/nice.desktop", NICE_DESKTOP, 0o644),
+            E::Link("entry", "usr/share/applications/nice.desktop"),
+            E::Link("nice.desktop", "./entry"),
+            E::File("usr/share/icons/nice.png", PNG, 0o644),
+            E::Link("nice.png", "usr/share/icons/nice.png"),
+        ],
+    );
+    let p = inspect(&path).unwrap();
+    assert_eq!(p.name, "Nice App");
+    assert_eq!(p.version.as_deref(), Some("4.5"));
+    assert!(p.desktop.unwrap().contains("MimeType=text/plain;"));
+    assert_eq!(p.icon.unwrap().data, PNG);
+    assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+}
+
+#[test]
+fn appimage_desktop_link_that_does_not_resolve_is_reported() {
+    let d = tempfile::tempdir().unwrap();
+    for (i, (target, why)) in [
+        ("../../etc/passwd", "outside the image"),
+        ("/usr/share/applications/nice.desktop", "outside the image"),
+        ("usr/share/applications/gone.desktop", "missing"),
+        ("nice.desktop", "too many"),
+        ("usr/share", "not a regular file"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = build_appimage(
+            d.path(),
+            &format!("nice-1.{i}.AppImage"),
+            &[
+                E::File("usr/share/applications/nice.desktop", NICE_DESKTOP, 0o644),
+                E::Link("nice.desktop", target),
+            ],
+        );
+        let p = inspect(&path).unwrap();
+        assert_eq!(p.name, "nice", "{target}");
+        assert!(p.desktop.is_none(), "{target}");
+        assert!(
+            matches!(&p.warnings[..], [w] if w.contains("nice.desktop") && w.contains(why)),
+            "{target}: {:?}",
+            p.warnings
+        );
+    }
+}
+
+#[test]
+fn appimage_prefers_a_real_root_desktop_file_over_a_link() {
+    let d = tempfile::tempdir().unwrap();
+    let path = build_appimage(
+        d.path(),
+        "nice.AppImage",
+        &[
+            E::Link("a.desktop", "nowhere"),
+            E::File("b.desktop", NICE_DESKTOP, 0o644),
+        ],
+    );
+    let p = inspect(&path).unwrap();
+    assert_eq!(p.name, "Nice App");
+    assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+}
+
 #[test]
 fn appimage_reads_a_zstd_compressed_squashfs() {
     let d = tempfile::tempdir().unwrap();

@@ -32,6 +32,9 @@ All notable changes to this project are documented here. The format follows
   are empty while unpakt calls it installed.
 - Starting unpakt twice at the same time on a new account no longer fails with a
   database error.
+- An AppImage whose desktop file is a link inside the image, as linuxdeploy makes
+  it, gets its name, version, icon, categories and file types. A link that cannot
+  be followed is reported.
 
 ### Security
 

@@ -600,6 +600,12 @@ pub fn build_appimage_with(
     }
     writer.set_compressor(backhand::FilesystemCompressor::new(compressor, None).unwrap());
     for entry in files {
+        let (E::File(path, ..) | E::Link(path, _) | E::Hard(path, _)) = entry;
+        if let Some(parent) = Path::new(path).parent() {
+            writer
+                .push_dir_all(parent, NodeHeader::new(0o755, 0, 0, 0))
+                .unwrap();
+        }
         match entry {
             E::File(path, data, mode) => writer
                 .push_file(

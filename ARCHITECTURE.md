@@ -86,7 +86,8 @@ show a review step in between, or drop the plan with `Engine::discard`.
    read in-process) or a tarball (gzip, xz, zstd, bzip2 or plain). Inspection
    reads untrusted bytes and never executes anything. The result is a
    `Payload`: name, version, entries (executables), bundled `.desktop` file
-   and icon, and warnings.
+   and icon, and warnings. Links inside an AppImage are followed only as long as
+   they stay in the image.
 5. Backend (`backend/`). `appimage-direct` copies the AppImage to
    `<id>.AppImage`. `extract` unpacks a tarball into a staging directory and
    renames it into place, refusing absolute and `..` paths.

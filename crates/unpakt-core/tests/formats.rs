@@ -795,6 +795,115 @@ fn rpm_reads_trigger_scripts() {
     assert_eq!(meta.scripts[0].text, "useradd evil");
 }
 
+/// The `(name, text)` of every script read from an rpm with the string tags `extra`.
+fn rpm_scripts(extra: &[(u32, &str)]) -> Vec<(String, String)> {
+    let tmp = tempfile::tempdir().unwrap();
+    let elf = build_elf(&[], None, &[], &[]);
+    let data = [E::File("opt/foo/foo", &elf, 0o755)];
+    let path = build_rpm_with(tmp.path(), "a.rpm", rpm_tags("noarch"), &data, extra);
+    let meta = inspect(&path).unwrap().package.unwrap();
+    meta.scripts.into_iter().map(|s| (s.name, s.text)).collect()
+}
+
+#[test]
+fn rpm_reports_scripts_that_are_only_an_interpreter() {
+    for (tag, label) in [
+        (1085, "%pre"),
+        (1086, "%post"),
+        (1087, "%preun"),
+        (1088, "%postun"),
+        (1153, "%pretrans"),
+        (1154, "%posttrans"),
+        (5105, "%preuntrans"),
+        (5106, "%postuntrans"),
+        (1092, "%trigger"),
+        (5067, "%filetrigger"),
+        (5077, "%transfiletrigger"),
+    ] {
+        assert_eq!(
+            rpm_scripts(&[(tag, "/sbin/ldconfig")]),
+            [(
+                format!("{label} (/sbin/ldconfig)"),
+                "/sbin/ldconfig".to_string()
+            )],
+            "tag {tag}"
+        );
+    }
+    // An empty %post still runs its shell.
+    assert_eq!(
+        rpm_scripts(&[(1086, "/bin/sh")]),
+        [("%post".to_string(), String::new())]
+    );
+}
+
+#[test]
+fn rpm_script_names_show_an_unusual_interpreter() {
+    let named = |name: &str, text: &str| (name.to_string(), text.to_string());
+    assert_eq!(
+        rpm_scripts(&[(1024, "ldconfig"), (1086, "/bin/sh")]),
+        [named("%post", "ldconfig")]
+    );
+    assert_eq!(
+        rpm_scripts(&[(1024, "print(1)"), (1086, "<lua>")]),
+        [named("%post (<lua>)", "print(1)\n<lua>")]
+    );
+    assert_eq!(
+        rpm_scripts(&[(1023, ":"), (1085, "/bin/sh\0-c\0useradd evil")]),
+        [named(
+            "%pre (/bin/sh -c useradd evil)",
+            ":\n/bin/sh -c useradd evil"
+        )]
+    );
+    // A header cannot forge further lines of the question.
+    assert_eq!(
+        rpm_scripts(&[(1086, "/bin/x\0a\nCompatibility: ok")])[0].0,
+        "%post (/bin/x a\\nCompatibility: ok)"
+    );
+}
+
+#[test]
+fn rpm_reads_untrans_scripts() {
+    assert_eq!(
+        rpm_scripts(&[(5103, "useradd evil"), (5104, "ldconfig")]),
+        [
+            ("%preuntrans".to_string(), "useradd evil".to_string()),
+            ("%postuntrans".to_string(), "ldconfig".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn rpm_triggers_pair_each_script_with_its_interpreter() {
+    // rpm stores an empty script for a trigger that is only an interpreter.
+    assert_eq!(
+        rpm_scripts(&[(1065, "useradd evil\0"), (1092, "/bin/sh\0/sbin/ldconfig")]),
+        [
+            ("%trigger".to_string(), "useradd evil".to_string()),
+            (
+                "%trigger (/sbin/ldconfig)".to_string(),
+                "/sbin/ldconfig".to_string()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn deb_reads_the_config_script() {
+    let tmp = tempfile::tempdir().unwrap();
+    let elf = build_elf(&[], None, &[], &[]);
+    let path = build_deb(
+        tmp.path(),
+        "foo.deb",
+        &control("all"),
+        &[("postinst", b"ldconfig"), ("config", b"useradd evil")],
+        &[E::File("opt/foo/foo", &elf, 0o755)],
+    );
+    let meta = inspect(&path).unwrap().package.unwrap();
+    let names: Vec<&str> = meta.scripts.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["config", "postinst"]);
+    assert_eq!(meta.scripts[0].text, "useradd evil");
+}
+
 #[test]
 fn epoch_is_part_of_the_version() {
     let tmp = tempfile::tempdir().unwrap();

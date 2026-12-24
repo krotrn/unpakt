@@ -22,21 +22,26 @@ const TAG_EPOCH: u32 = 1003;
 const TAG_ARCH: u32 = 1022;
 const TAG_SOURCERPM: u32 = 1044;
 const TAG_REQUIRENAME: u32 = 1049;
-const SCRIPT_TAGS: [(u32, &str); 6] = [
-    (1023, "%pre"),
-    (1024, "%post"),
-    (1025, "%preun"),
-    (1026, "%postun"),
-    (1151, "%pretrans"),
-    (1152, "%posttrans"),
+/// Install and removal scripts: the tag of the text, the tag of the interpreter
+/// with its arguments, the label. `%post -p /sbin/ldconfig` has no text.
+const SCRIPT_TAGS: [(u32, u32, &str); 8] = [
+    (1023, 1085, "%pre"),
+    (1024, 1086, "%post"),
+    (1025, 1087, "%preun"),
+    (1026, 1088, "%postun"),
+    (1151, 1153, "%pretrans"),
+    (1152, 1154, "%posttrans"),
+    (5103, 5105, "%preuntrans"),
+    (5104, 5106, "%postuntrans"),
 ];
-/// Trigger scripts run on other packages' events; each tag holds one script
-/// per trigger.
-const TRIGGER_TAGS: [(u32, &str); 3] = [
-    (1065, "%trigger"),
-    (5066, "%filetrigger"),
-    (5076, "%transfiletrigger"),
+/// Trigger scripts run on other packages' events; the tags are as above, but
+/// hold one text and one interpreter per trigger.
+const TRIGGER_TAGS: [(u32, u32, &str); 3] = [
+    (1065, 1092, "%trigger"),
+    (5066, 5067, "%filetrigger"),
+    (5076, 5077, "%transfiletrigger"),
 ];
+const DEFAULT_INTERPRETER: &str = "/bin/sh";
 const MAX_TRIGGERS: usize = 64;
 
 const TYPE_INT32: u32 = 4;
@@ -103,23 +108,7 @@ impl FormatPlugin for Rpm {
             .into_iter()
             .filter(|r| !r.starts_with("rpmlib(") && !r.starts_with('/'))
             .collect();
-        let mut scripts = Vec::new();
-        for (tag, label) in SCRIPT_TAGS {
-            if let Some(text) = main.strings(tag, 1)?.into_iter().next() {
-                scripts.push(Script {
-                    name: label.to_string(),
-                    text,
-                });
-            }
-        }
-        for (tag, label) in TRIGGER_TAGS {
-            for text in main.strings(tag, MAX_TRIGGERS)? {
-                scripts.push(Script {
-                    name: label.to_string(),
-                    text,
-                });
-            }
-        }
+        let scripts = read_scripts(&main)?;
         let header = Header {
             family: PackageFamily::Rpm,
             name,
@@ -133,6 +122,51 @@ impl FormatPlugin for Rpm {
             },
         };
         inspect_package(a, header, &Arch::current(), cancel)
+    }
+}
+
+fn read_scripts(main: &RpmHeader) -> Result<Vec<Script>> {
+    let mut scripts = Vec::new();
+    for (body_tag, interpreter_tag, label) in SCRIPT_TAGS {
+        let body = main.strings(body_tag, 1)?.pop();
+        let interpreter = main.strings(interpreter_tag, usize::MAX)?;
+        if body.is_some() || !interpreter.is_empty() {
+            scripts.push(script(
+                label,
+                body.unwrap_or_default(),
+                &interpreter.join(" "),
+            ));
+        }
+    }
+    for (body_tag, interpreter_tag, label) in TRIGGER_TAGS {
+        let mut bodies = main.strings(body_tag, MAX_TRIGGERS)?;
+        let mut interpreters = main.strings(interpreter_tag, MAX_TRIGGERS)?;
+        let count = bodies.len().max(interpreters.len());
+        bodies.resize_with(count, String::new);
+        interpreters.resize_with(count, String::new);
+        for (body, interpreter) in bodies.into_iter().zip(&interpreters) {
+            scripts.push(script(label, body, interpreter));
+        }
+    }
+    Ok(scripts)
+}
+
+/// An interpreter other than the default is a program run as root in its own
+/// right, so it shows in the name and is checked as a line of the script.
+fn script(label: &str, body: String, interpreter: &str) -> Script {
+    if interpreter.is_empty() || interpreter == DEFAULT_INTERPRETER {
+        return Script {
+            name: label.to_string(),
+            text: body,
+        };
+    }
+    Script {
+        name: format!("{label} ({})", interpreter.escape_debug()),
+        text: if body.is_empty() {
+            interpreter.to_string()
+        } else {
+            format!("{body}\n{interpreter}")
+        },
     }
 }
 

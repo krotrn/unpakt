@@ -331,7 +331,9 @@ Where a package goes depends on its format and your system:
 - An AppImage or tarball goes into your user directory.
 - A `.deb` or `.rpm` of your own distribution's family, with PackageKit
   available, is installed system-wide through PackageKit after you agree. The
-  package's install scripts run as root, so unpakt asks first.
+  package's install scripts run as root, so unpakt asks first and names them.
+  When an rpm runs one with something other than `/bin/sh`, that program and its
+  arguments are shown too.
 - A pacman package is always extracted into your user directory, because
   PackageKit cannot install local pacman packages. unpakt prints the
   `sudo pacman -U` command so you can install it system-wide yourself.

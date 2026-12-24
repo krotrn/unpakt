@@ -39,6 +39,11 @@ All notable changes to this project are documented here. The format follows
   folder installs instead of being refused with `unsafe path: ./`.
 - A tarball with a hard link to a symlink installs instead of being refused, as
   long as the link stays inside the app's own directory.
+- The question before a system-wide install, and the compatibility check, list
+  every install script of an rpm: also one that is only a program, such as
+  `%post -p /sbin/ldconfig`, with its arguments, and `%preuntrans` and
+  `%postuntrans`. For such a package unpakt could say "It has no install
+  scripts". A `.deb`'s `config` script is listed too.
 
 ### Security
 

@@ -270,6 +270,43 @@ fn consent_message_names_scripts() {
 }
 
 #[test]
+fn consent_message_names_an_interpreter_only_script() {
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let rpm = common::build_rpm_with(
+        src.path(),
+        "hello.rpm",
+        common::RpmTags {
+            name: "hello",
+            version: "1.0",
+            release: "1",
+            arch: "noarch",
+            post: None,
+            requires: &[],
+            source: false,
+        },
+        &[common::E::File("usr/bin/hello", b"#!/bin/sh\n", 0o755)],
+        &[(1086, "/usr/sbin/useradd\0evil")],
+    );
+    let host = Host {
+        os_id: Some("fedora".into()),
+        ..deb_host()
+    };
+    let engine = Engine::new(Layout::under(root.path()), host)
+        .unwrap()
+        .with_packagekit(Box::new(fake()));
+    let plan = engine
+        .inspect(rpm.to_str().unwrap(), AddOpts::default())
+        .unwrap();
+    let message = plan.consent().unwrap().message();
+    assert!(
+        message.contains("Scripts: %post (/usr/sbin/useradd evil)"),
+        "{message}"
+    );
+    assert!(message.contains("Compatibility: risky"), "{message}");
+}
+
+#[test]
 fn tarball_has_no_route() {
     let src = tempfile::tempdir().unwrap();
     let root = tempfile::tempdir().unwrap();

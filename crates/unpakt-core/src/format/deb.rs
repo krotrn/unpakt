@@ -12,7 +12,8 @@ const AR_MAGIC: &[u8] = b"!<arch>\n";
 const FIRST_MEMBER: &[u8] = b"debian-binary";
 const MAX_CONTROL_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_CONTROL_FILE_BYTES: u64 = 1024 * 1024;
-const SCRIPTS: [&str; 4] = ["preinst", "postinst", "prerm", "postrm"];
+/// Maintainer scripts, all run as root; debconf runs `config` before the rest.
+const SCRIPTS: [&str; 5] = ["config", "preinst", "postinst", "prerm", "postrm"];
 
 pub struct Deb;
 

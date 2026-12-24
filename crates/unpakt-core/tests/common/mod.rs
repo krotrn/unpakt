@@ -361,6 +361,7 @@ pub fn build_rpm(dir: &Path, name: &str, t: RpmTags, data: &[E]) -> PathBuf {
 }
 
 /// Like [`build_rpm`], with extra string tags `(tag, value)` in the main header.
+/// A value holding NUL characters is stored as a string array split at them.
 pub fn build_rpm_with(
     dir: &Path,
     name: &str,
@@ -382,7 +383,11 @@ pub fn build_rpm_full(
     extra: &[(u32, &str)],
     ints: &[(u32, u32, u32)],
 ) -> PathBuf {
-    let string = |tag: u32, v: &str| (tag, 6, [v.as_bytes(), &[0]].concat(), 1);
+    let string = |tag: u32, v: &str| {
+        let count = v.split('\0').count() as u32;
+        let kind = if count > 1 { 8 } else { 6 };
+        (tag, kind, [v.as_bytes(), &[0]].concat(), count)
+    };
     let mut tags = vec![
         string(1000, t.name),
         string(1001, t.version),

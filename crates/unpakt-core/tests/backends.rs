@@ -134,6 +134,37 @@ fn extract_preserves_exec_and_strips_setuid() {
     assert!(!l.apps.join("tool/.staging-1.0").exists());
 }
 
+#[test]
+fn extract_accepts_the_archive_root_entry() {
+    // What `tar -C dir -czf x.tar.gz .` writes when `dir` holds one folder.
+    let src = tempfile::tempdir().unwrap();
+    let tarball = build_tarball(
+        src.path(),
+        "foo-1.0.tar.gz",
+        Comp::Gz,
+        &[
+            E::Dir("./"),
+            E::Dir("./foo/"),
+            E::Dir("./foo/bin/"),
+            E::File("./foo/bin/foo", ELF, 0o755),
+        ],
+    );
+    let plan = plan_for(tarball, "foo");
+    let tmp = tempfile::tempdir().unwrap();
+    let l = layout(tmp.path());
+    let mut txn = Txn::new();
+    let done = for_payload(&plan.payload)
+        .unwrap()
+        .install(&plan, &l, &mut txn)
+        .unwrap();
+    txn.commit();
+    assert_eq!(done.entry, PathBuf::from("bin/foo"));
+    assert_eq!(
+        std::fs::read(done.version_dir.join("bin/foo")).unwrap(),
+        ELF
+    );
+}
+
 fn hostile_cases() -> Vec<Vec<E<'static>>> {
     vec![
         vec![
@@ -174,6 +205,11 @@ fn hostile_cases() -> Vec<Vec<E<'static>>> {
             E::File("app/bin/app", ELF, 0o755),
             E::Hard("app/h", "/etc/passwd"),
         ],
+        // Only a directory may stand for the archive root.
+        vec![E::Link("./", "/etc"), E::File("app/bin/app", ELF, 0o755)],
+        vec![E::Dir("./"), E::Dir("../"), E::Dir("app/")],
+        vec![E::Dir("other/"), E::File("app/bin/app", ELF, 0o755)],
+        vec![E::File("app/bin/app", ELF, 0o755), E::Hard("app/h", "./")],
     ]
 }
 

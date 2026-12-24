@@ -108,6 +108,15 @@ fn destination(path: &Path, strip: Option<&Path>) -> Result<Option<PathBuf>> {
     })
 }
 
+/// Whether `path` is the stripped prefix or a folder above it, such as the `./`
+/// that `tar -C dir -cf x.tar .` starts with. Nothing is created for those.
+fn leads_to_prefix(path: &Path, strip: Option<&Path>) -> Result<bool> {
+    let Some(prefix) = strip else {
+        return Ok(false);
+    };
+    Ok(components(prefix)?.starts_with(&components(path)?))
+}
+
 /// Creates missing parents of `rel` under `staging`, refusing any symlink or
 /// non-directory among them. Nothing is ever followed.
 fn prepare_parents(staging: &Path, rel: &Path) -> Result<()> {
@@ -310,6 +319,9 @@ fn unpack(
             continue;
         }
         let raw = entry.path().at(archive_path)?.into_owned();
+        if tar_kind.is_dir() && leads_to_prefix(&raw, strip)? {
+            continue;
+        }
         let Some(rel) = destination(&raw, strip)? else {
             continue;
         };

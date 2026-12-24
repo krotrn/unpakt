@@ -73,6 +73,8 @@ pub enum Comp {
 
 #[derive(Clone)]
 pub enum E<'a> {
+    /// Path of a directory with mode 0755.
+    Dir(&'a str),
     /// Path, contents, mode.
     File(&'a str, &'a [u8], u32),
     /// Path, link target.
@@ -88,6 +90,11 @@ pub fn build_tarball(dir: &Path, name: &str, comp: Comp, entries: &[E]) -> PathB
     for entry in entries {
         let mut header = tar::Header::new_gnu();
         let (path, data): (&str, &[u8]) = match entry {
+            E::Dir(path) => {
+                header.set_entry_type(tar::EntryType::Directory);
+                header.set_mode(0o755);
+                (path, &[])
+            }
             E::Hard(path, target) => {
                 header.set_entry_type(tar::EntryType::Link);
                 header.set_mode(0o644);
@@ -170,6 +177,11 @@ fn dotted_tar(entries: &[E]) -> Vec<u8> {
     for entry in entries {
         let mut header = tar::Header::new_gnu();
         match entry {
+            E::Dir(path) => {
+                builder
+                    .append_data(&mut dir, format!("./{path}/"), &b""[..])
+                    .unwrap();
+            }
             E::File(path, data, mode) => {
                 header.set_entry_type(tar::EntryType::Regular);
                 header.set_mode(*mode);
@@ -299,6 +311,7 @@ fn rpm_cpio(entries: &[E]) -> Vec<u8> {
     for entry in entries {
         ino += 1;
         match entry {
+            E::Dir(path) => out.extend(record(ino, 0o040755, 2, &format!("./{path}"), b"")),
             E::File(path, data, mode) => {
                 let links: Vec<&str> = entries
                     .iter()
@@ -454,11 +467,7 @@ pub fn build_pacman(
         entries.push(E::File(".INSTALL", text.as_bytes(), 0o644));
     }
     for e in data {
-        entries.push(match e {
-            E::File(p, d, m) => E::File(p, d, *m),
-            E::Link(p, t) => E::Link(p, t),
-            E::Hard(p, t) => E::Hard(p, t),
-        });
+        entries.push(e.clone());
     }
     build_tarball(dir, name, comp, &entries)
 }
@@ -543,7 +552,7 @@ pub fn marker_script(marker: &Path) -> Vec<u8> {
 
 /// Writes a type 2 AppImage named `name` under `dir`: a real ELF header, the
 /// `AI\x02` magic, and a gzip squashfs holding `files` right after the ELF.
-/// Only `E::File` and `E::Link` entries are supported.
+/// Hard links are not supported.
 pub fn build_appimage(dir: &Path, name: &str, files: &[E]) -> PathBuf {
     build_appimage_with(dir, name, files, backhand::compression::Compressor::Gzip)
 }
@@ -600,13 +609,16 @@ pub fn build_appimage_with(
     }
     writer.set_compressor(backhand::FilesystemCompressor::new(compressor, None).unwrap());
     for entry in files {
-        let (E::File(path, ..) | E::Link(path, _) | E::Hard(path, _)) = entry;
+        let (E::Dir(path) | E::File(path, ..) | E::Link(path, _) | E::Hard(path, _)) = entry;
         if let Some(parent) = Path::new(path).parent() {
             writer
                 .push_dir_all(parent, NodeHeader::new(0o755, 0, 0, 0))
                 .unwrap();
         }
         match entry {
+            E::Dir(path) => writer
+                .push_dir_all(path, NodeHeader::new(0o755, 0, 0, 0))
+                .unwrap(),
             E::File(path, data, mode) => writer
                 .push_file(
                     std::io::Cursor::new(data.to_vec()),

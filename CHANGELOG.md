@@ -35,6 +35,8 @@ All notable changes to this project are documented here. The format follows
 - An AppImage whose desktop file is a link inside the image, as linuxdeploy makes
   it, gets its name, version, icon, categories and file types. A link that cannot
   be followed is reported.
+- A tarball made with `tar -C folder -czf app.tar.gz .` that holds a single
+  folder installs instead of being refused with `unsafe path: ./`.
 
 ### Security
 

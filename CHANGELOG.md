@@ -25,6 +25,9 @@ All notable changes to this project are documented here. The format follows
   FUSE 2.
 - Updating after a rollback keeps the version you had rolled back to, instead of
   deleting it once three newer versions exist.
+- `get.sh` installs the command line for your user when the system has no `sudo`
+  or `doas`, instead of stopping. It still stops when the unpakt package is
+  already installed, because updating that needs root.
 
 ### Security
 

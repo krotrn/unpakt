@@ -9,7 +9,8 @@
 #   Other distributions: the latest release's AppImage, with the unpakt and
 #     unpakt-gui commands and a launcher entry, for your user.
 # Without one, and where the desktop app can't run (glibc older than 2.39,
-#   musl): the static command-line binary, for your user.
+#   musl) or can't be installed (no sudo): the static command-line binary, for
+#   your user.
 #
 # Every download is checked against the release's SHA256SUMS. Options (after
 # `sh -s --`, e.g. curl -fsSL … | sh -s -- --cli-only):
@@ -41,7 +42,7 @@ say() { printf '  %s  %s\n' "$1" "$2"; }
 die() { say "✘" "$*" >&2; exit 1; }
 
 usage() {
-    sed -n '2,24s/^# \{0,1\}//p' "$0" 2>/dev/null || echo "See https://github.com/$REPO#install"
+    sed -n '2,25s/^# \{0,1\}//p' "$0" 2>/dev/null || echo "See https://github.com/$REPO#install"
 }
 
 run() {  # run <command...>: run it, or print it with --dry-run
@@ -64,7 +65,8 @@ need_root() {
     elif command -v doas >/dev/null 2>&1; then
         SUDO=doas
     else
-        die "Run as root, or install sudo."
+        say "!" "This needs root: run it as root, or install sudo"
+        return 1
     fi
 }
 
@@ -147,8 +149,22 @@ want_gui() {
 # Each desktop route returns non-zero when it can't install, and main() then
 # installs the command line instead.
 
+need_root_for_package() {  # need_root_for_package <command...>: which tells if the package is installed
+    need_root && return
+    # A copy for the user next to the package would leave two versions.
+    if "$@" >/dev/null 2>&1; then
+        die "unpakt is already installed system-wide; updating it needs root."
+    fi
+    return 1
+}
+
+deb_installed() {  # false for a removed package that left its configuration
+    # shellcheck disable=SC2016  # dpkg-query expands it, not the shell
+    dpkg-query -W -f '${db:Status-Status}' unpakt | grep -qx installed
+}
+
 install_arch() {
-    need_root
+    need_root_for_package pacman -Q unpakt || return 1
     if ! grep -q '^\[unpakt\]' /etc/pacman.conf 2>/dev/null; then
         # A repository pacman can't reach would break every later `pacman -Sy`.
         if [ "$DRY_RUN" = 0 ] && ! fetch "$ARCH_REPO/unpakt.db" /dev/null; then
@@ -167,7 +183,7 @@ install_arch() {
 }
 
 install_deb() {  # the latest release's .deb
-    need_root
+    need_root_for_package deb_installed || return 1
     deb=$(release_asset '^unpakt_.*_amd64\.deb$' unpakt_VERSION-1_amd64.deb) || return 1
     if [ -z "$deb" ]; then
         say "!" "The latest release has no .deb"
@@ -269,7 +285,7 @@ source_deps() {  # source_deps <family>: the build dependencies from the distrib
     case $1 in
         arch) set -- "base-devel pkgconf" "gtk4 libadwaita" pacman -Sy --needed --noconfirm ;;
         debian)
-            need_root
+            need_root || die "Building from source needs root: run as root, or install sudo."
             as_root apt-get update
             set -- "build-essential pkg-config curl ca-certificates" "libgtk-4-dev libadwaita-1-dev" apt-get install -y
             ;;
@@ -283,7 +299,7 @@ source_deps() {  # source_deps <family>: the build dependencies from the distrib
     base=$1 gui=$2
     shift 2
     want_gui || gui=
-    need_root
+    need_root || die "Building from source needs root: run as root, or install sudo."
     # shellcheck disable=SC2086  # the package lists are word lists
     as_root "$@" $base $gui
 }

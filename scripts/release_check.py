@@ -31,6 +31,7 @@ SOURCES: list[tuple[str, str, str]] = [
     ("Cargo.lock (unpakt-core)", "Cargo.lock", r'^name = "unpakt-core"\nversion = "([^"]+)"'),
     ("Cargo.lock (unpakt-cli)", "Cargo.lock", r'^name = "unpakt-cli"\nversion = "([^"]+)"'),
     ("Cargo.lock (unpakt-gui)", "Cargo.lock", r'^name = "unpakt-gui"\nversion = "([^"]+)"'),
+    ("README.md", "README.md", r"^v=(\d\S*)"),
     ("packaging/arch/PKGBUILD", "packaging/arch/PKGBUILD", r"^pkgver=(\S+)"),
     (
         "data/io.github.krotrn.Unpakt.metainfo.xml",

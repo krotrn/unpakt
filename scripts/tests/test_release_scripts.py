@@ -33,6 +33,7 @@ FIXTURES = {
         '  <id>io.github.krotrn.Unpakt</id>\n  <releases>\n'
         '    <release version="0.1.0" date="2026-10-24"/>\n  </releases>\n</component>\n'
     ),
+    "README.md": "# unpakt\n\n```sh\nv=0.1.0\n```\n",
     "packaging/arch/PKGBUILD": "pkgver=0.1.0\npkgrel=3\n",
 }
 METAINFO = "data/io.github.krotrn.Unpakt.metainfo.xml"
@@ -91,6 +92,7 @@ class ReleaseScripts(unittest.TestCase):
     def test_bump_new_version_updates_every_source(self):
         self.assertEqual(self.bump("0.2.0", self.root), 0)
         self.assertEqual(set(check.versions(self.root).values()), {"0.2.0"})
+        self.assertIn("\nv=0.2.0\n", self.read("README.md"))
         meta = self.read(METAINFO)
         self.assertLess(meta.index('version="0.2.0"'), meta.index('version="0.1.0"'))
         with contextlib.redirect_stdout(io.StringIO()):

@@ -38,7 +38,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           python3 scripts/release_check.py "$VERSION"
           git add Cargo.toml Cargo.lock crates/unpakt-cli/Cargo.toml crates/unpakt-gui/Cargo.toml \
-            packaging/arch/PKGBUILD CHANGELOG.md data/io.github.krotrn.Unpakt.metainfo.xml
+            packaging/arch/PKGBUILD README.md CHANGELOG.md data/io.github.krotrn.Unpakt.metainfo.xml
           git commit -m "chore: bump version to $VERSION"
           git tag "v$VERSION"
           git push origin HEAD

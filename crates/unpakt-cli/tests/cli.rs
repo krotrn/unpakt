@@ -933,6 +933,69 @@ fn self_update_with_a_bad_checksum_changes_nothing() {
     assert_eq!(std::fs::read(&exe).unwrap(), before);
 }
 
+/// Puts programs into the directory `run_exe` searches first that stand in for
+/// an openSUSE system on which an .rpm owns unpakt. `zypper` writes down how it
+/// was called, and keeps a copy of the file it is given last.
+fn fake_rpm_system(bin: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    for (name, body) in [
+        ("rpm", "exit 0"),
+        ("sudo", "exec \"$@\""),
+        (
+            "zypper",
+            "echo \"$@\" > \"$HOME/called\"\nfor last; do :; done\n\
+             if [ -f \"$last\" ]; then cp \"$last\" \"$HOME/installed\"; fi",
+        ),
+    ] {
+        let file = bin.join(name);
+        std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[test]
+fn self_update_and_uninstall_of_an_rpm_go_through_the_package_manager() {
+    use sha2::{Digest, Sha256};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = install_binary_copy(tmp.path());
+    fake_rpm_system(exe.parent().unwrap());
+    let rpm = format!("unpakt-{NEW_VERSION}-1.x86_64.rpm");
+    let sums = format!(
+        "{}  unpakt-{NEW_VERSION}-x86_64-linux-musl\n{}  {rpm}\n",
+        "0".repeat(64),
+        hex::encode(Sha256::digest(b"new package"))
+    );
+    let repo = serve(vec![
+        (
+            "/releases/latest/download/SHA256SUMS".into(),
+            sums.into_bytes(),
+        ),
+        (
+            format!("/releases/download/v{NEW_VERSION}/{rpm}"),
+            b"new package".to_vec(),
+        ),
+    ]);
+    let called = || std::fs::read_to_string(tmp.path().join("called")).unwrap();
+
+    let out = run_exe(&exe, tmp.path(), Some(&repo), &["self", "update", "--yes"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(
+        called().starts_with("--non-interactive install --allow-unsigned-rpm /"),
+        "{}",
+        called()
+    );
+    assert_eq!(
+        std::fs::read(tmp.path().join("installed")).unwrap(),
+        b"new package"
+    );
+
+    let out = run_exe(&exe, tmp.path(), None, &["self", "uninstall", "--yes"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(called(), "--non-interactive remove unpakt\n");
+}
+
 #[test]
 fn self_uninstall_removes_the_binary_and_keeps_the_data() {
     let tmp = tempfile::tempdir().unwrap();

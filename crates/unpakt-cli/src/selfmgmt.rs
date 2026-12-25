@@ -64,6 +64,7 @@ enum Scope {
 enum Package {
     Pacman,
     Deb,
+    Rpm,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +76,7 @@ enum Route {
     },
     Pacman,
     Deb,
+    Rpm,
     /// Built by install.sh into `prefix`.
     Source {
         prefix: PathBuf,
@@ -196,6 +198,7 @@ fn detect(host: &Host, owner: &dyn Fn(&Path) -> Option<Package>) -> Route {
     match owner(&host.exe) {
         Some(Package::Pacman) => return Route::Pacman,
         Some(Package::Deb) => return Route::Deb,
+        Some(Package::Rpm) => return Route::Rpm,
         None => {}
     }
     if host.exe.file_name() == Some(OsStr::new("unpakt"))
@@ -237,9 +240,59 @@ fn package_owner(path: &Path) -> Option<Package> {
         Some(Package::Pacman)
     } else if owns("dpkg", "-S") {
         Some(Package::Deb)
+    } else if owns("rpm", "-qf") {
+        Some(Package::Rpm)
     } else {
         None
     }
+}
+
+/// What installs and removes .rpm packages here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RpmTool {
+    Zypper,
+    Dnf,
+}
+
+impl RpmTool {
+    fn program(self) -> &'static str {
+        match self {
+            RpmTool::Zypper => "zypper",
+            RpmTool::Dnf => "dnf",
+        }
+    }
+
+    fn install(self, rpm: &Path) -> Command {
+        let mut cmd = privileged(self.program());
+        match self {
+            // The package isn't signed; its checksum was checked instead.
+            RpmTool::Zypper => cmd.args(["--non-interactive", "install", "--allow-unsigned-rpm"]),
+            RpmTool::Dnf => cmd.args(["install", "-y"]),
+        };
+        cmd.arg(rpm);
+        cmd
+    }
+
+    fn remove(self) -> Command {
+        let mut cmd = privileged(self.program());
+        match self {
+            RpmTool::Zypper => cmd.args(["--non-interactive", "remove", "unpakt"]),
+            RpmTool::Dnf => cmd.args(["remove", "-y", "unpakt"]),
+        };
+        cmd
+    }
+}
+
+/// zypper comes first: an openSUSE system can have dnf too, but zypper is its own.
+fn rpm_tool(has: &dyn Fn(&str) -> bool) -> Option<RpmTool> {
+    [RpmTool::Zypper, RpmTool::Dnf]
+        .into_iter()
+        .find(|tool| has(tool.program()))
+}
+
+fn system_rpm_tool() -> Result<RpmTool> {
+    rpm_tool(&on_path)
+        .context("unpakt was installed as an .rpm, but neither dnf nor zypper is here")
 }
 
 // ── Latest release ───────────────────────────────────────────────────────────
@@ -586,6 +639,18 @@ fn update(check: bool, yes: bool) -> Result<()> {
             run_inherited(privileged("apt-get").arg("update"))?;
             run_inherited(privileged("apt-get").args(["install", "-y"]).arg(&path))?;
         }
+        Route::Rpm => {
+            let tool = system_rpm_tool()?;
+            let rpm = format!("unpakt-{version}-1.x86_64.rpm");
+            let path = latest.fetch_asset(&http, &repo, &rpm, tmp.path())?;
+            if !yes {
+                confirm(
+                    "update",
+                    &format!("Install {rpm} with `sudo {}`?", tool.program()),
+                )?;
+            }
+            run_inherited(&mut tool.install(&path))?;
+        }
         Route::AppImage { path, managed } => {
             let sudo = needs_sudo_to_place(&path, managed)?;
             if sudo && !yes {
@@ -700,6 +765,7 @@ fn remove_install(host: &Host, route: Route) -> Result<()> {
             drop_pacman_repo()?;
         }
         Route::Deb => run_inherited(privileged("apt-get").args(["purge", "-y", "unpakt"]))?,
+        Route::Rpm => run_inherited(&mut system_rpm_tool()?.remove())?,
         Route::AppImage {
             path,
             managed: Some(scope),
@@ -901,6 +967,17 @@ mod tests {
         let h = host(Path::new("/home/u"), "/usr/bin/unpakt");
         assert_eq!(detect(&h, &|_| Some(Package::Pacman)), Route::Pacman);
         assert_eq!(detect(&h, &|_| Some(Package::Deb)), Route::Deb);
+        assert_eq!(detect(&h, &|_| Some(Package::Rpm)), Route::Rpm);
+    }
+
+    #[test]
+    fn an_rpm_is_handled_by_the_package_manager_of_the_system() {
+        let has = |programs: &'static [&'static str]| move |p: &str| programs.contains(&p);
+        assert_eq!(rpm_tool(&has(&["dnf", "rpm"])), Some(RpmTool::Dnf));
+        assert_eq!(rpm_tool(&has(&["zypper", "rpm"])), Some(RpmTool::Zypper));
+        // An openSUSE system can have dnf as well.
+        assert_eq!(rpm_tool(&has(&["dnf", "zypper"])), Some(RpmTool::Zypper));
+        assert_eq!(rpm_tool(&has(&["rpm"])), None);
     }
 
     #[test]

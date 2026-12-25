@@ -153,6 +153,9 @@ fn update_pill() -> gtk::Label {
     pill
 }
 
+/// Tells the detail page apart from the review page that can lie on top of it.
+pub const DETAIL_TAG: &str = "detail";
+
 /// The detail page of one installed app. Its widgets are updated in place
 /// when the list changes.
 pub struct Detail {
@@ -236,10 +239,7 @@ impl Detail {
         toolbar.set_content(Some(&scroll));
 
         let page = adw::NavigationPage::new(&toolbar, &app.name);
-        page.connect_hidden({
-            let sender = sender.clone();
-            move |_| sender.input(Msg::DetailClosed)
-        });
+        page.set_tag(Some(DETAIL_TAG));
 
         let detail = Detail {
             id: app.id.clone(),
@@ -289,26 +289,15 @@ pub fn remove_body(native: bool) -> &'static str {
     }
 }
 
-/// Asks for confirmation before removing `name`. Cancel is the default.
-pub fn confirm_remove(
-    window: &adw::ApplicationWindow,
-    id: &str,
-    name: &str,
-    native: bool,
-    sender: &ComponentSender<App>,
-) {
+/// Asks whether to remove `name`; the answer `remove` does. Cancel is the default.
+pub fn remove_dialog(name: &str, native: bool) -> adw::AlertDialog {
     let dialog = adw::AlertDialog::new(Some(&format!("Remove {name}?")), Some(remove_body(native)));
     dialog.add_response("cancel", "Cancel");
     dialog.add_response("remove", "Remove");
     dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
     dialog.set_default_response(Some("cancel"));
     dialog.set_close_response("cancel");
-    let id = id.to_string();
-    let sender = sender.clone();
-    dialog.connect_response(Some("remove"), move |_, _| {
-        sender.input(Msg::RemoveApp(id.clone()))
-    });
-    dialog.present(Some(window));
+    dialog
 }
 
 #[cfg(test)]

@@ -103,6 +103,10 @@ All notable changes to this project are documented here. The format follows
 - A file opened while the desktop app shows an install review replaces that
   review and deletes what was downloaded for it. Before, the first review came
   back after installing, with an Install button that did nothing.
+- The desktop app no longer ignores files it cannot open right away. A file
+  opened while it is busy or asks a question, and the rest of several files
+  opened together, are reviewed one after the other, and a message says so. A
+  file can be dropped on every page, and `unpakt-gui <link>` opens the link.
 
 ### Security
 

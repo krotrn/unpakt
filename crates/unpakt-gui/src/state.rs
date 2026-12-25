@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::path::Path;
 
 use percent_encoding::percent_decode_str;
@@ -210,6 +211,10 @@ pub struct Model {
     pub found: Option<Found>,
     /// The inspected plan waiting on the review page.
     pub review: Option<Box<InstallPlan>>,
+    /// Opened files and links whose review has not started, the next one first.
+    waiting: VecDeque<String>,
+    /// How many dialogs wait for an answer.
+    dialogs: usize,
     /// What the running search looks for.
     searching: String,
     /// Cancels the running operation.
@@ -222,6 +227,15 @@ pub struct Model {
     native_reply: Option<std::sync::mpsc::Sender<bool>>,
     /// The last native update question was answered no.
     native_declined: bool,
+}
+
+/// What the view must do after files or links were opened.
+#[derive(Debug, Default)]
+pub struct Opened {
+    /// The commands to send now.
+    pub cmds: Vec<Cmd>,
+    /// What to tell the user about those that did not open right away.
+    pub notice: Option<String>,
 }
 
 /// What the view must do after an event.
@@ -310,13 +324,73 @@ impl Model {
         self.inspect_with(input, AddOpts::default())
     }
 
-    /// Starts inspecting a file opened from outside, which replaces the open
-    /// review, and returns the commands to send. The caller checks that nothing
-    /// else is running.
-    pub fn open(&mut self, input: String) -> Vec<Cmd> {
-        let mut cmds = Vec::from_iter(self.end_review());
-        cmds.push(self.inspect(input));
-        cmds
+    /// Opens files or links from outside, one at a time: the first one replaces
+    /// the open review. All of them wait instead while an operation runs or a
+    /// dialog is open, whose answer must not reach another app's review.
+    pub fn open(&mut self, inputs: Vec<String>) -> Opened {
+        let mut opened = Opened::default();
+        if self.close_requested {
+            opened.notice = inputs.first().map(|input| {
+                format!(
+                    "unpakt is closing. Open {} again afterwards",
+                    quoted_name(input)
+                )
+            });
+            return opened;
+        }
+        let mut inputs = VecDeque::from(inputs);
+        if self.idle()
+            && self.dialogs == 0
+            && let Some(first) = inputs.pop_front()
+        {
+            self.waiting.retain(|input| *input != first);
+            opened.cmds.extend(self.end_review());
+            opened.cmds.push(self.inspect(first));
+        }
+        let mut added = 0;
+        for input in &inputs {
+            if !self.is_open(input) && !self.waiting.contains(input) {
+                self.waiting.push_back(input.clone());
+                added += 1;
+            }
+        }
+        opened.notice = match (added, self.waiting.back(), inputs.front()) {
+            (0, _, None) => None,
+            (0, _, Some(input)) => Some(format!("{} is already being opened", quoted_name(input))),
+            (1, Some(input), _) => Some(format!("{} will open next", quoted_name(input))),
+            _ => Some(format!("{added} more files will open next, one at a time")),
+        };
+        opened
+    }
+
+    /// Starts on the next waiting file once nothing else needs the user.
+    pub fn open_next(&mut self) -> Option<Cmd> {
+        if !self.idle() || self.dialogs > 0 || self.review.is_some() {
+            return None;
+        }
+        let input = self.waiting.pop_front()?;
+        Some(self.inspect(input))
+    }
+
+    /// Whether `input` is being inspected, reviewed or installed.
+    fn is_open(&self, input: &str) -> bool {
+        let handling = self.review.is_some()
+            || matches!(
+                self.busy,
+                Busy::Working {
+                    op: Op::Inspect | Op::Install,
+                    ..
+                }
+            );
+        handling && self.last_inspect.as_ref().is_some_and(|(i, _)| i == input)
+    }
+
+    pub fn dialog_opened(&mut self) {
+        self.dialogs += 1;
+    }
+
+    pub fn dialog_answered(&mut self) {
+        self.dialogs -= 1;
     }
 
     /// Ends the open review, if any, and returns the command that deletes what
@@ -596,6 +670,7 @@ impl Model {
     /// Returns `true` when the window may close now. While an operation runs,
     /// it is cancelled instead and the close waits for its final event.
     pub fn request_close(&mut self) -> bool {
+        self.waiting.clear();
         if let Busy::Working { .. } = self.busy {
             self.close_requested = true;
             // The worker may be waiting for an answer that will never come.
@@ -619,6 +694,13 @@ fn starting_label(op: Op) -> &'static str {
         Op::Remove => "Removing…",
         Op::List => "Loading…",
     }
+}
+
+/// The file name in `input`, a path or a link, for a message.
+fn quoted_name(input: &str) -> String {
+    let name = Path::new(input).file_name();
+    let name = name.map_or(input.into(), |name| name.to_string_lossy());
+    format!("“{name}”")
 }
 
 /// The message for the dialog. The engine's wording for an app that is
@@ -1133,29 +1215,152 @@ mod tests {
         assert!(m.pick(&hit).is_none(), "one at a time");
     }
 
+    fn opens(m: &mut Model, inputs: &[&str]) -> Opened {
+        m.open(inputs.iter().map(|input| input.to_string()).collect())
+    }
+
+    /// The input `cmd` inspects.
+    fn inspected(cmd: Option<Cmd>) -> Option<String> {
+        cmd.map(|cmd| match cmd {
+            Cmd::Inspect { input, .. } => input,
+            other => panic!("{other:?}"),
+        })
+    }
+
+    /// A model that shows the review of `input`.
+    fn reviewing(tmp: &Path, input: &str) -> Model {
+        let mut m = Model::default();
+        m.inspect(input.into());
+        let plan = Box::new(tarball_plan(tmp));
+        assert_eq!(m.on_event(&Event::Inspected(plan)), Effect::ShowReview);
+        m
+    }
+
     #[test]
     fn a_file_opened_during_a_review_replaces_it() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut m = Model::default();
-        m.inspect("/x/a.tar.gz".into());
-        let plan = tarball_plan(tmp.path());
-        let id = plan.plan.id.clone();
-        assert_eq!(
-            m.on_event(&Event::Inspected(Box::new(plan))),
-            Effect::ShowReview
-        );
+        let mut m = reviewing(tmp.path(), "/x/a.tar.gz");
 
-        let cmds = m.open("/x/b.tar.gz".into());
+        let opened = opens(&mut m, &["/x/b.tar.gz"]);
 
         assert!(
             matches!(
-                &cmds[..],
+                &opened.cmds[..],
                 [Cmd::Discard(old), Cmd::Inspect { input, .. }]
-                    if old.plan.id == id && input == "/x/b.tar.gz"
+                    if old.plan.id == "unpakt-fixture-tool" && input == "/x/b.tar.gz"
             ),
-            "{cmds:?}"
+            "{opened:?}"
         );
+        assert_eq!(opened.notice, None);
         assert!(m.review.is_none());
+    }
+
+    #[test]
+    fn a_file_opened_while_busy_waits_its_turn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut m = Model::default();
+        m.inspect("/x/a.tar.gz".into());
+
+        let opened = opens(&mut m, &["/x/b & c.deb"]);
+        assert!(opened.cmds.is_empty(), "{opened:?}");
+        assert_eq!(opened.notice.as_deref(), Some("“b & c.deb” will open next"));
+        assert!(m.open_next().is_none(), "the inspect still runs");
+
+        m.on_event(&Event::Inspected(Box::new(tarball_plan(tmp.path()))));
+        assert!(m.open_next().is_none(), "the review is still open");
+
+        m.end_review();
+        assert_eq!(inspected(m.open_next()).as_deref(), Some("/x/b & c.deb"));
+        assert!(m.open_next().is_none());
+    }
+
+    #[test]
+    fn files_opened_together_are_reviewed_one_by_one() {
+        let mut m = Model::default();
+        let opened = opens(&mut m, &["/x/a.deb", "/x/b.deb", "https://h/c.deb"]);
+        assert_eq!(opened.cmds.len(), 1);
+        assert_eq!(
+            opened.notice.as_deref(),
+            Some("2 more files will open next, one at a time")
+        );
+        for next in ["/x/b.deb", "https://h/c.deb"] {
+            m.on_event(&Event::Failed {
+                op: Op::Inspect,
+                error: Error::Interrupted,
+            });
+            assert_eq!(inspected(m.open_next()).as_deref(), Some(next));
+        }
+    }
+
+    #[test]
+    fn an_opened_file_waits_for_the_answer_to_a_dialog() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut m = reviewing(tmp.path(), "/x/a.deb");
+        m.dialog_opened();
+
+        let opened = opens(&mut m, &["/x/b.deb"]);
+        assert!(opened.cmds.is_empty(), "{opened:?}");
+        assert!(opened.notice.is_some());
+        assert!(m.review.is_some(), "the question is about this review");
+
+        m.end_review();
+        assert!(m.open_next().is_none(), "the question is still open");
+        m.dialog_answered();
+        assert_eq!(inspected(m.open_next()).as_deref(), Some("/x/b.deb"));
+    }
+
+    #[test]
+    fn opening_the_same_file_again_does_not_review_it_twice() {
+        let mut m = Model::default();
+        m.inspect("/x/a.deb".into());
+        opens(&mut m, &["/x/b.deb"]);
+        for again in ["/x/a.deb", "/x/b.deb"] {
+            let opened = opens(&mut m, &[again]);
+            assert!(opened.cmds.is_empty());
+            let name = &again[3..];
+            assert_eq!(
+                opened.notice,
+                Some(format!("“{name}” is already being opened"))
+            );
+        }
+        m.on_event(&Event::Failed {
+            op: Op::Inspect,
+            error: Error::Interrupted,
+        });
+        assert!(m.open_next().is_some());
+        m.busy = Busy::Idle;
+        assert!(m.open_next().is_none());
+    }
+
+    #[test]
+    fn a_waiting_file_opened_again_during_a_review_opens_now() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut m = reviewing(tmp.path(), "/x/a.deb");
+        m.waiting = ["/x/b.deb".into(), "/x/c.deb".into()].into();
+        assert_eq!(opens(&mut m, &["/x/c.deb"]).cmds.len(), 2);
+        assert_eq!(m.waiting, ["/x/b.deb"]);
+    }
+
+    #[test]
+    fn a_closing_window_opens_nothing() {
+        let mut m = Model::default();
+        m.start(Op::Remove);
+        opens(&mut m, &["/x/a.deb"]);
+        assert!(!m.request_close());
+        let opened = opens(&mut m, &["/x/b.deb"]);
+        assert_eq!(
+            opened.notice.as_deref(),
+            Some("unpakt is closing. Open “b.deb” again afterwards")
+        );
+        m.on_event(&Event::Removed { id: "x".into() });
+        assert!(m.open_next().is_none());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut m = reviewing(tmp.path(), "/x/a.deb");
+        m.waiting = ["/x/b.deb".into()].into();
+        assert!(m.request_close());
+        m.end_review();
+        assert!(m.open_next().is_none());
     }
 
     #[test]

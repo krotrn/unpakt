@@ -259,6 +259,13 @@ and exits. `main.rs` therefore starts the component itself: relm4's
 `RelmApp::run` waits for another event after the application has ended, which
 never comes in a second launch.
 
+Files and links opened from outside (arguments, a drop, the file chooser) go
+through `Model::open`. The first one replaces the open review. While an
+operation runs or a dialog waits for an answer they queue instead, so an answer
+never reaches another app's review, and `Model::open_next` starts the next one
+once no review is open. Every dialog is shown with `App::ask`, which keeps that
+count.
+
 ## CLI behaviour worth knowing
 
 `add` calls `inspect`, prints the plan, asks to confirm (or `--yes`), and then

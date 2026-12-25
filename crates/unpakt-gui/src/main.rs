@@ -2,7 +2,7 @@ use relm4::adw;
 use relm4::gtk::{gio, glib, prelude::*};
 use relm4::{Component, ComponentController, MessageBroker};
 use unpakt_gui::APP_ID;
-use unpakt_gui::app::{App, Msg};
+use unpakt_gui::app::{App, Msg, opened_input};
 
 static BROKER: MessageBroker<Msg> = MessageBroker::new();
 
@@ -24,9 +24,7 @@ fn main() -> glib::ExitCode {
     // Files opened from a file manager arrive here instead of through activate.
     app.connect_open(|app, files, _hint| {
         show_window(app);
-        if let Some(path) = files.first().and_then(|f| f.path()) {
-            BROKER.send(Msg::FileChosen(path));
-        }
+        BROKER.send(Msg::Open(files.iter().map(opened_input).collect()));
     });
     app.run()
 }

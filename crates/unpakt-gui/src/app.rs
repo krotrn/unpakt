@@ -1,7 +1,6 @@
 //! The main window: install flow.
 
 use std::cell::Cell;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use relm4::adw;
@@ -28,7 +27,8 @@ pub enum Msg {
     /// One of the apps a search found.
     Pick(SearchHit),
     CloseSearch,
-    FileChosen(PathBuf),
+    /// Files or links to review, as `opened_input` names them.
+    Open(Vec<String>),
     BrowseClicked,
     Confirm,
     ConfirmRisky,
@@ -40,6 +40,8 @@ pub enum Msg {
     CancelOp,
     InspectAgain,
     InspectWithoutCommand,
+    /// A dialog shown by `App::ask` is gone.
+    DialogAnswered,
     WindowActivated,
     Worker(Event),
     CloseRequested,
@@ -64,6 +66,8 @@ pub struct App {
     last_update: Option<String>,
     /// The detail page on top of the list, if one is open.
     detail: Option<Detail>,
+    /// Says which opened files wait; out of date once the next one opens.
+    waiting_toast: Option<adw::Toast>,
     ui: Ui,
 }
 
@@ -162,24 +166,32 @@ impl SimpleComponent for App {
         toolbar.add_top_bar(&header);
         toolbar.set_content(Some(&scroll));
 
-        let drop = gtk::DropTarget::new(gio::File::static_type(), gdk::DragAction::COPY);
-        drop.connect_drop({
-            let sender = sender.clone();
-            move |_, value, _, _| match value.get::<gio::File>().ok().and_then(|f| f.path()) {
-                Some(path) => {
-                    sender.input(Msg::FileChosen(path));
-                    true
-                }
-                None => false,
-            }
-        });
-        toolbar.add_controller(drop);
-
         let root_page = adw::NavigationPage::new(&toolbar, "unpakt");
         let nav = adw::NavigationView::new();
         nav.add(&root_page);
+        nav.connect_popped({
+            let sender = sender.clone();
+            move |_, page| {
+                if page.tag().as_deref() == Some(apps::DETAIL_TAG) {
+                    sender.input(Msg::DetailClosed);
+                }
+            }
+        });
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&nav));
+        // On the overlay, so that a drop works on every page.
+        let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+        drop.connect_drop({
+            let sender = sender.clone();
+            move |_, value, _, _| match value.get::<gdk::FileList>() {
+                Ok(list) => {
+                    sender.input(Msg::Open(list.files().iter().map(opened_input).collect()));
+                    true
+                }
+                Err(_) => false,
+            }
+        });
+        toasts.add_controller(drop);
         window.set_content(Some(&toasts));
 
         // The model decides whether the window may close; this handler only
@@ -216,6 +228,7 @@ impl SimpleComponent for App {
             apps: Vec::new(),
             last_update: None,
             detail: None,
+            waiting_toast: None,
             ui: Ui {
                 window: window.clone(),
                 toasts,
@@ -255,15 +268,15 @@ impl SimpleComponent for App {
                 self.model.found = None;
                 self.render_found(&sender);
             }
-            Msg::FileChosen(path) => self.open(&path.to_string_lossy()),
+            Msg::Open(inputs) => self.open(inputs),
             Msg::BrowseClicked => {
                 let sender = sender.clone();
                 gtk::FileDialog::new().open(
                     Some(&self.ui.window),
                     None::<&gio::Cancellable>,
                     move |chosen| {
-                        if let Some(path) = chosen.ok().and_then(|f| f.path()) {
-                            sender.input(Msg::FileChosen(path));
+                        if let Ok(file) = chosen {
+                            sender.input(Msg::Open(vec![opened_input(&file)]));
                         }
                     },
                 );
@@ -278,6 +291,7 @@ impl SimpleComponent for App {
                     self.worker.emit(cmd);
                 }
             }
+            Msg::DialogAnswered => self.model.dialog_answered(),
             Msg::WindowActivated => {
                 if let Some(cmd) = self.model.refresh_list() {
                     self.worker.emit(cmd);
@@ -309,11 +323,9 @@ impl SimpleComponent for App {
                     dialog.add_response("install", "Install anyway");
                     dialog.set_response_appearance("install", adw::ResponseAppearance::Destructive);
                     dialog.set_close_response("cancel");
-                    let sender = sender.clone();
-                    dialog.connect_response(Some("install"), move |_, _| {
-                        sender.input(Msg::RiskyAccepted);
+                    self.ask(&dialog, &sender, |answer| {
+                        (answer == "install").then_some(Msg::RiskyAccepted)
                     });
-                    dialog.present(Some(&self.ui.window));
                 }
             }
             Msg::RiskyAccepted => {
@@ -336,11 +348,9 @@ impl SimpleComponent for App {
                     dialog.set_response_appearance("install", adw::ResponseAppearance::Destructive);
                     dialog.set_default_response(Some("cancel"));
                     dialog.set_close_response("cancel");
-                    let sender = sender.clone();
-                    dialog.connect_response(Some("install"), move |_, _| {
-                        sender.input(Msg::NativeAccepted);
+                    self.ask(&dialog, &sender, |answer| {
+                        (answer == "install").then_some(Msg::NativeAccepted)
                     });
-                    dialog.present(Some(&self.ui.window));
                 }
             }
             Msg::NativeAccepted => {
@@ -377,7 +387,11 @@ impl SimpleComponent for App {
                     let app = self.apps.iter().find(|a| a.id == id);
                     let name = app.map_or_else(|| id.clone(), |a| a.name.clone());
                     let native = app.is_some_and(apps::is_native);
-                    apps::confirm_remove(&self.ui.window, &id, &name, native, &sender);
+                    self.ask(
+                        &apps::remove_dialog(&name, native),
+                        &sender,
+                        move |answer| (answer == "remove").then(|| Msg::RemoveApp(id.clone())),
+                    );
                 }
             }
             Msg::RemoveApp(id) => {
@@ -394,23 +408,46 @@ impl SimpleComponent for App {
                 }
             }
         }
+        if let Some(cmd) = self.model.open_next() {
+            if let Some(toast) = self.waiting_toast.take() {
+                toast.dismiss();
+            }
+            self.worker.emit(cmd);
+        }
         self.refresh();
     }
 }
 
+/// A toast that shows `text` as it is; names may hold characters of markup.
+fn plain_toast(text: &str) -> adw::Toast {
+    let toast = adw::Toast::new(text);
+    toast.set_use_markup(false);
+    toast
+}
+
+/// What to inspect for a file or link from the desktop: its path, or its URI
+/// when it is not a local file.
+pub fn opened_input(file: &gio::File) -> String {
+    match file.path() {
+        Some(path) => path.to_string_lossy().into_owned(),
+        None => file.uri().into(),
+    }
+}
+
 impl App {
-    fn open(&mut self, raw: &str) {
-        if self.model.busy != Busy::Idle {
-            return;
-        }
-        let Some(input) = normalize_input(raw) else {
-            return;
-        };
-        if self.model.review.is_some() {
+    fn open(&mut self, inputs: Vec<String>) {
+        let reviewing = self.model.review.is_some();
+        let opened = self.model.open(inputs);
+        if reviewing && self.model.review.is_none() {
             self.ui.nav.pop();
         }
-        for cmd in self.model.open(input) {
+        for cmd in opened.cmds {
             self.worker.emit(cmd);
+        }
+        if let Some(notice) = opened.notice {
+            let toast = plain_toast(&notice);
+            self.ui.toasts.add_toast(toast.clone());
+            self.waiting_toast = Some(toast);
         }
     }
 
@@ -441,6 +478,25 @@ impl App {
         }
     }
 
+    /// Closes the detail page, also from under an open review.
+    fn leave_detail(&mut self) {
+        let Some(detail) = self.detail.take() else {
+            return;
+        };
+        let nav = &self.ui.nav;
+        if self.model.review.is_none() {
+            nav.pop();
+            return;
+        }
+        let pages: Vec<adw::NavigationPage> = nav
+            .navigation_stack()
+            .iter()
+            .flatten()
+            .filter(|page| *page != detail.page)
+            .collect();
+        nav.replace(&pages);
+    }
+
     /// Redraws the search results.
     fn render_found(&self, sender: &ComponentSender<Self>) {
         let slot = &self.ui.found_slot;
@@ -462,15 +518,32 @@ impl App {
         if let Some(detail) = &self.detail {
             match self.apps.iter().find(|a| a.id == detail.id) {
                 Some(app) => detail.refresh(app, self.model.has_update(&detail.id)),
-                None => {
-                    self.ui.nav.pop();
-                }
+                None => self.leave_detail(),
             }
         }
     }
 
     fn toast(&self, text: &str) {
-        self.ui.toasts.add_toast(adw::Toast::new(text));
+        self.ui.toasts.add_toast(plain_toast(text));
+    }
+
+    /// Shows `dialog` and sends the message `on_answer` makes of the response.
+    /// Every dialog goes through here: opened files wait until it is answered.
+    fn ask(
+        &mut self,
+        dialog: &adw::AlertDialog,
+        sender: &ComponentSender<Self>,
+        on_answer: impl Fn(&str) -> Option<Msg> + 'static,
+    ) {
+        let sender = sender.clone();
+        dialog.connect_response(None, move |_, answer| {
+            if let Some(msg) = on_answer(answer) {
+                sender.input(msg);
+            }
+            sender.input(Msg::DialogAnswered);
+        });
+        self.model.dialog_opened();
+        dialog.present(Some(&self.ui.window));
     }
 
     fn on_event(&mut self, event: Event, sender: &ComponentSender<Self>) {
@@ -500,8 +573,7 @@ impl App {
             Event::Removed { id } => {
                 self.toast(&format!("Removed {id}"));
                 if self.detail.as_ref().is_some_and(|d| &d.id == id) {
-                    self.detail = None;
-                    self.ui.nav.pop();
+                    self.leave_detail();
                 }
             }
             _ => {}
@@ -540,7 +612,7 @@ impl App {
     }
 
     fn show_error(
-        &self,
+        &mut self,
         title: &str,
         body: &str,
         inspect_again: bool,
@@ -553,10 +625,10 @@ impl App {
             dialog.add_response("again", "Inspect again");
             dialog.set_response_appearance("again", adw::ResponseAppearance::Suggested);
             dialog.set_default_response(Some("again"));
-            let sender = sender.clone();
-            dialog.connect_response(Some("again"), move |_, _| sender.input(Msg::InspectAgain));
         }
-        dialog.present(Some(&self.ui.window));
+        self.ask(&dialog, sender, |answer| {
+            (answer == "again").then_some(Msg::InspectAgain)
+        });
     }
 
     fn start_update(&mut self, id: String, accept_risks: bool) {
@@ -571,45 +643,39 @@ impl App {
         }
     }
 
-    fn offer_update_anyway(&self, body: &str, sender: &ComponentSender<Self>) {
+    fn offer_update_anyway(&mut self, body: &str, sender: &ComponentSender<Self>) {
         let dialog = adw::AlertDialog::new(Some("Update anyway?"), Some(body));
         dialog.add_response("cancel", "Keep current version");
         dialog.add_response("update", "Update anyway");
         dialog.set_response_appearance("update", adw::ResponseAppearance::Destructive);
         dialog.set_close_response("cancel");
-        let sender = sender.clone();
-        dialog.connect_response(Some("update"), move |_, _| {
-            sender.input(Msg::UpdateAnyway);
+        self.ask(&dialog, sender, |answer| {
+            (answer == "update").then_some(Msg::UpdateAnyway)
         });
-        dialog.present(Some(&self.ui.window));
     }
 
-    fn ask_native_update(&self, message: &str, sender: &ComponentSender<Self>) {
+    fn ask_native_update(&mut self, message: &str, sender: &ComponentSender<Self>) {
         let dialog = adw::AlertDialog::new(Some("Update system-wide?"), Some(message));
         dialog.add_response("cancel", "Cancel");
         dialog.add_response("update", "Update system-wide");
         dialog.set_response_appearance("update", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
-        let sender = sender.clone();
-        dialog.connect_response(None, move |_, response| {
-            sender.input(Msg::NativeUpdateAnswered(response == "update"));
+        self.ask(&dialog, sender, |answer| {
+            Some(Msg::NativeUpdateAnswered(answer == "update"))
         });
-        dialog.present(Some(&self.ui.window));
     }
 
-    fn show_shadowed(&self, title: &str, body: &str, sender: &ComponentSender<Self>) {
+    fn show_shadowed(&mut self, title: &str, body: &str, sender: &ComponentSender<Self>) {
         let dialog = adw::AlertDialog::new(Some(title), Some(body));
         dialog.add_response("close", "Close");
         dialog.add_response("without", "Install without command");
         dialog.set_response_appearance("without", adw::ResponseAppearance::Suggested);
         dialog.set_default_response(Some("without"));
         dialog.set_close_response("close");
-        let sender = sender.clone();
-        dialog.connect_response(Some("without"), move |_, _| {
-            sender.input(Msg::InspectWithoutCommand);
+        self.ask(&dialog, sender, |answer| {
+            (answer == "without").then_some(Msg::InspectWithoutCommand)
         });
-        dialog.present(Some(&self.ui.window));
     }
 
     /// Shows the model's busy state: progress area and input sensitivity.
@@ -626,5 +692,18 @@ impl App {
             detail.set_idle(idle);
             detail.busy.show(&self.model.busy, close_requested);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_is_opened_as_well_as_a_file() {
+        let input = |arg: &str| opened_input(&gio::File::for_commandline_arg(arg));
+        assert_eq!(input("/x/My App.deb"), "/x/My App.deb");
+        assert_eq!(input("file:///x/My%20App.deb"), "/x/My App.deb");
+        assert_eq!(input("https://h/o/a.deb?v=1"), "https://h/o/a.deb?v=1");
     }
 }

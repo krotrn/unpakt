@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+unpakt now runs on ARM64 computers too, such as a Raspberry Pi with a 64-bit
+system. Installed apps and their records are kept.
+
 ### Added
 
 - ARM64 (aarch64): the `.deb`, `.rpm`, AppImage and command-line binary, also
@@ -14,7 +17,8 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - On ARM64, a download that names no processor (usually an x86_64 build) is no
-  longer chosen over a package built for ARM64.
+  longer chosen over a package built for ARM64, or suggested in place of one that
+  cannot run.
 
 ## [0.5.0] - 2026-12-25
 

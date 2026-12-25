@@ -123,8 +123,7 @@ Or install it yourself. Every release is on the
 [releases page](https://github.com/krotrn/unpakt/releases); the commands below
 use the version in `v`, so set it to the release you want.
 
-On ARM64 (such as a Raspberry Pi with a 64-bit system; from the first release
-after 0.5.0), write `aarch64` instead of `x86_64` in the file names, and `arm64`
+On ARM64 (such as a Raspberry Pi with a 64-bit system; from unpakt 0.6.0), write `aarch64` instead of `x86_64` in the file names, and `arm64`
 instead of `amd64` for the `.deb`. The pacman repository has x86_64 packages only,
 like Arch Linux itself: on Arch Linux ARM, use the AppImage.
 

@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-25
+
 Find apps by name, update apps you installed from a file, and more than thirty
 fixes: updates that were missed, wrong files picked from a release, downloads that
 could not be cancelled, and a desktop app that lost files, buttons and the keyboard

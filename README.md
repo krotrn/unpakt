@@ -123,7 +123,7 @@ Or install it yourself. Every release is on the
 use the version in `v`, so set it to the release you want.
 
 ```sh
-v=0.3.0
+v=0.4.0
 ```
 
 ### Arch Linux and derivatives

@@ -88,10 +88,13 @@ jobs:
       - name: Gather release files
         run: |
           mkdir release
-          cp artifacts/unpakt-x86_64-linux-musl/unpakt "release/unpakt-$VERSION-x86_64-linux-musl"
-          cp artifacts/appimage/*.AppImage "release/unpakt-$VERSION-x86_64.AppImage"
-          cp artifacts/deb-package/*.deb artifacts/rpm-package/*.rpm artifacts/arch-package/*.pkg.tar.zst release/
-          chmod +x "release/unpakt-$VERSION-x86_64-linux-musl" "release/unpakt-$VERSION-x86_64.AppImage"
+          for arch in x86_64 aarch64; do
+            cp "artifacts/unpakt-$arch-linux-musl/unpakt" "release/unpakt-$VERSION-$arch-linux-musl"
+            cp "artifacts/appimage-$arch"/*.AppImage "release/unpakt-$VERSION-$arch.AppImage"
+            cp "artifacts/deb-package-$arch"/*.deb "artifacts/rpm-package-$arch"/*.rpm release/
+            chmod +x "release/unpakt-$VERSION-$arch-linux-musl" "release/unpakt-$VERSION-$arch.AppImage"
+          done
+          cp artifacts/arch-package/*.pkg.tar.zst release/
           (cd release && sha256sum -- * > SHA256SUMS)
           ls -l release
 

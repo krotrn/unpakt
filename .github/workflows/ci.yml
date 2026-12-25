@@ -124,6 +124,28 @@ jobs:
       - name: Clippy
         run: runuser -u builder -- env HOME=/home/builder cargo clippy --workspace --all-targets --locked -- -D warnings
 
+  arm64:
+    name: Tests on ARM64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install GTK and libadwaita
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev desktop-file-utils
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+
+      - name: Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
   msrv:
     name: Minimum Rust version
     runs-on: ubuntu-24.04
@@ -151,9 +173,13 @@ jobs:
         run: cargo build --workspace --all-targets --locked
 
   musl:
-    name: Static musl CLI
-    runs-on: ubuntu-24.04
+    name: Static musl CLI (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -165,17 +191,17 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: stable
-          targets: x86_64-unknown-linux-musl
+          targets: ${{ matrix.arch }}-unknown-linux-musl
 
       - name: Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build
-        run: cargo build -p unpakt-cli --release --locked --target x86_64-unknown-linux-musl
+        run: cargo build -p unpakt-cli --release --locked --target ${{ matrix.arch }}-unknown-linux-musl
 
       - name: Binary is static and runs
         run: |
-          bin=target/x86_64-unknown-linux-musl/release/unpakt
+          bin=target/${{ matrix.arch }}-unknown-linux-musl/release/unpakt
           file "$bin"
           file "$bin" | grep -qE 'static(ally|-pie) linked'
           "$bin" --version
@@ -183,8 +209,8 @@ jobs:
       - name: Upload binary
         uses: actions/upload-artifact@v7
         with:
-          name: unpakt-x86_64-linux-musl
-          path: target/x86_64-unknown-linux-musl/release/unpakt
+          name: unpakt-${{ matrix.arch }}-linux-musl
+          path: target/${{ matrix.arch }}-unknown-linux-musl/release/unpakt
           if-no-files-found: error
 
   # The static CLI against each distro's real PackageKit daemon. Containers have

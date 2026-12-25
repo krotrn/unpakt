@@ -2,7 +2,7 @@ Package: unpakt
 Version: @VERSION@-1
 Section: utils
 Priority: optional
-Architecture: amd64
+Architecture: @ARCH@
 Installed-Size: @INSTALLED_SIZE@
 Maintainer: krotrn <krotrn.ks@gmail.com>
 Depends: @DEPENDS@

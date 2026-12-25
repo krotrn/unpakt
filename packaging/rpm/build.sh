@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the package for Fedora and openSUSE into
-# packaging/rpm/out/unpakt-<version>-1.x86_64.rpm.
+# packaging/rpm/out/unpakt-<version>-1.<x86_64|aarch64>.rpm.
 # Used by .github/workflows/packages.yml; run it from the repository root on
 # Ubuntu 24.04 with a Rust toolchain on PATH. That has the oldest glibc, GTK and
 # libadwaita that unpakt supports, so one package runs on every newer system.
@@ -20,6 +20,8 @@ if [[ -z $version ]]; then
     echo "Could not read the workspace version from Cargo.toml" >&2
     exit 1
 fi
+
+arch=$(uname -m)
 
 # Reproducible timestamps, see the macros below.
 if [[ -z ${SOURCE_DATE_EPOCH:-} ]]; then
@@ -51,7 +53,7 @@ sed -e "s|@VERSION@|$version|" -e "s|@STAGE@|$stage|" "$here/unpakt.spec.in" > "
 
 # Ubuntu's rpmbuild would strip and compress the files its own way, and record
 # this machine's name and clock.
-rpmbuild -bb --quiet --target x86_64 \
+rpmbuild -bb --quiet --target "$arch" \
     --define "_topdir $out/rpmbuild" \
     --define "_rpmdir $out" \
     --define "_rpmfilename %%{NAME}-%%{VERSION}-%%{RELEASE}.%%{ARCH}.rpm" \
@@ -64,7 +66,7 @@ rpmbuild -bb --quiet --target x86_64 \
     --define "debug_package %{nil}" \
     "$out/unpakt.spec"
 
-rpm="$out/unpakt-$version-1.x86_64.rpm"
+rpm="$out/unpakt-$version-1.$arch.rpm"
 if ! rpm -qp --requires "$rpm" | grep -q '^libgtk-4\.so'; then
     echo "rpmbuild found no library dependencies" >&2
     exit 1

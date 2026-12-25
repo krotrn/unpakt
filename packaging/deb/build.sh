@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the Debian package into packaging/deb/out/unpakt_<version>-1_amd64.deb.
+# Build the Debian package into packaging/deb/out/unpakt_<version>-1_<amd64|arm64>.deb.
 # Used by .github/workflows/packages.yml; run it from the repository root on
 # Ubuntu 24.04 (the GTK 4.14 / libadwaita 1.5 floor) with a Rust toolchain on PATH.
 #
@@ -18,6 +18,8 @@ if [[ -z $version ]]; then
     echo "Could not read the workspace version from Cargo.toml" >&2
     exit 1
 fi
+
+arch=$(dpkg --print-architecture)
 
 # Reproducible timestamps: dpkg-deb clamps file mtimes to this.
 if [[ -z ${SOURCE_DATE_EPOCH:-} ]]; then
@@ -58,7 +60,7 @@ chmod 644 "$doc/changelog.Debian.gz"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 mkdir "$scratch/debian"
-printf 'Source: unpakt\n\nPackage: unpakt\nArchitecture: amd64\n' > "$scratch/debian/control"
+printf 'Source: unpakt\n\nPackage: unpakt\nArchitecture: %s\n' "$arch" > "$scratch/debian/control"
 depends=$(cd "$scratch" && dpkg-shlibdeps -O \
     -e "$stage/usr/bin/unpakt" -e "$stage/usr/bin/unpakt-gui" | sed -n 's/^shlibs:Depends=//p')
 if [[ -z $depends ]]; then
@@ -69,10 +71,11 @@ fi
 installed_size=$(du -sk "$stage" | cut -f1)
 
 sed -e "s|@VERSION@|$version|" \
+    -e "s|@ARCH@|$arch|" \
     -e "s|@INSTALLED_SIZE@|$installed_size|" \
     -e "s|@DEPENDS@|$depends|" \
     "$here/control.in" > "$stage/DEBIAN/control"
 
-dpkg-deb --root-owner-group --build "$stage" "$out/unpakt_${version}-1_amd64.deb"
+dpkg-deb --root-owner-group --build "$stage" "$out/unpakt_${version}-1_$arch.deb"
 rm -rf "$stage"
 ls -1 "$out"/*.deb

@@ -1,7 +1,8 @@
 name: Packages
 
-# Builds the Arch package, the Debian/Ubuntu package and the AppImage, and
-# checks that they install and run. Runs on pull requests and main, and is
+# Builds the Arch, Debian/Ubuntu and Fedora/openSUSE packages and the AppImage,
+# all but the first for x86_64 and ARM64, and checks that they install and run.
+# Runs on pull requests and main, and is
 # called by release.yml, which publishes the artifacts built here.
 
 on:
@@ -95,9 +96,13 @@ jobs:
             packaging/arch/out/.SRCINFO
 
   deb:
-    name: Build Debian/Ubuntu package
-    runs-on: ubuntu-latest
+    name: Build Debian/Ubuntu package (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
     # Built on the oldest supported LTS (GTK 4.14, libadwaita 1.5).
     container: ubuntu:24.04
     defaults:
@@ -133,14 +138,14 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: deb-package
+          name: deb-package-${{ matrix.arch }}
           if-no-files-found: error
           path: packaging/deb/out/*.deb
 
   deb-install:
-    name: Install .deb on ${{ matrix.image }}
+    name: Install .deb on ${{ matrix.image }} (${{ matrix.arch }})
     needs: deb
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 15
     container: ${{ matrix.image }}
     defaults:
@@ -149,6 +154,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        arch: [x86_64, aarch64]
         image: ["ubuntu:24.04", "ubuntu:26.04", "debian:13"]
     steps:
       - name: Checkout
@@ -157,7 +163,7 @@ jobs:
       - name: Download package
         uses: actions/download-artifact@v8
         with:
-          name: deb-package
+          name: deb-package-${{ matrix.arch }}
           path: deb
 
       - name: Install and smoke test
@@ -193,9 +199,13 @@ jobs:
           if-no-files-found: ignore
 
   rpm:
-    name: Build Fedora/openSUSE package
-    runs-on: ubuntu-latest
+    name: Build Fedora/openSUSE package (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
     # Built where the .deb is: the oldest glibc, GTK and libadwaita supported.
     container: ubuntu:24.04
     defaults:
@@ -228,14 +238,14 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: rpm-package
+          name: rpm-package-${{ matrix.arch }}
           if-no-files-found: error
           path: packaging/rpm/out/*.rpm
 
   rpm-install:
-    name: Install .rpm on ${{ matrix.name }}
+    name: Install .rpm on ${{ matrix.name }} (${{ matrix.arch }})
     needs: rpm
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 15
     container: ${{ matrix.image }}
     defaults:
@@ -244,6 +254,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        arch: [x86_64, aarch64]
+        name: [Fedora, openSUSE Tumbleweed]
         include:
           - name: Fedora
             image: fedora:latest
@@ -270,7 +282,7 @@ jobs:
       - name: Download package
         uses: actions/download-artifact@v8
         with:
-          name: rpm-package
+          name: rpm-package-${{ matrix.arch }}
           path: rpm
 
       # On its own first, so a library the package doesn't ask for is missing.
@@ -306,9 +318,13 @@ jobs:
           test ! -e /usr/bin/unpakt
 
   appimage:
-    name: Build AppImage
-    runs-on: ubuntu-latest
+    name: Build AppImage (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
     container: ubuntu:24.04
     defaults:
       run:
@@ -349,7 +365,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: appimage
+          name: appimage-${{ matrix.arch }}
           if-no-files-found: error
           path: packaging/appimage/out/*.AppImage
 
@@ -359,9 +375,9 @@ jobs:
   # them (and the krb5 and gcrypt helpers libcom_err and libgpg-error), a bare
   # container doesn't, so each image installs them.
   appimage-gui:
-    name: AppImage desktop app on ${{ matrix.name }}
+    name: AppImage desktop app on ${{ matrix.name }} (${{ matrix.arch }})
     needs: appimage
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 15
     container: ${{ matrix.image }}
     defaults:
@@ -370,6 +386,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        arch: [x86_64, aarch64]
+        name: [Fedora, openSUSE Tumbleweed, Arch Linux, Debian 13]
+        exclude:  # Arch Linux itself is for x86_64 only
+          - name: Arch Linux
+            arch: aarch64
         include:
           - name: Fedora
             image: fedora:latest
@@ -405,7 +426,7 @@ jobs:
       - name: Download AppImage
         uses: actions/download-artifact@v8
         with:
-          name: appimage
+          name: appimage-${{ matrix.arch }}
           path: appimage
 
       # The container has no FUSE, so run the image by extracting it.

@@ -254,6 +254,11 @@ startup and when the window is focused, and checks for updates at startup and
 after an update or a rollback. Until that check answers, the changed app shows
 no update.
 
+Only one instance runs. A second launch hands its files to the first over D-Bus
+and exits. `main.rs` therefore starts the component itself: relm4's
+`RelmApp::run` waits for another event after the application has ended, which
+never comes in a second launch.
+
 ## CLI behaviour worth knowing
 
 `add` calls `inspect`, prints the plan, asks to confirm (or `--yes`), and then

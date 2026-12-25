@@ -176,7 +176,7 @@ curl -fLo unpakt "https://github.com/krotrn/unpakt/releases/download/v$v/unpakt-
 install -Dm755 unpakt ~/.local/bin/unpakt
 ```
 
-Or, once the crate is published on crates.io: `cargo install unpakt-cli`.
+Or build it from crates.io with Rust 1.93 or newer: `cargo install --locked unpakt-cli`.
 
 ### From source
 

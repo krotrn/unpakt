@@ -8,6 +8,8 @@ use unpakt_core::manifest::AppRecord;
 use unpakt_core::progress::Progress;
 use unpakt_core::search::SearchResults;
 
+use crate::state::older_version;
+
 /// The kind of command that failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Op {
@@ -53,13 +55,21 @@ pub enum Cmd {
     },
 }
 
+/// An installed app as the window shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListedApp {
+    pub record: AppRecord,
+    /// The version a rollback goes to, when there is one.
+    pub older: Option<String>,
+}
+
 #[derive(Debug)]
 pub enum Event {
     Progress(Progress),
     Found(SearchResults),
     Inspected(Box<InstallPlan>),
     Installed(AppRecord),
-    Apps(Vec<AppRecord>),
+    Apps(Vec<ListedApp>),
     Updates {
         available: Vec<UpdateInfo>,
         failed: usize,
@@ -189,7 +199,19 @@ pub fn handle(engine: &mut Engine, cmd: Cmd, emit: &dyn Fn(Event)) {
 }
 
 fn emit_apps(engine: &Engine, emit: &dyn Fn(Event)) -> Result<(), Error> {
-    emit(Event::Apps(engine.list()?));
+    let mut apps = Vec::new();
+    for AppRecord { id, .. } in engine.list()? {
+        match engine.get(&id) {
+            Ok((record, versions, _)) => apps.push(ListedApp {
+                older: older_version(&record, &versions),
+                record,
+            }),
+            // Another process removed it since it was listed.
+            Err(Error::NotFound(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    emit(Event::Apps(apps));
     Ok(())
 }
 

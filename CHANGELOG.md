@@ -109,8 +109,6 @@ All notable changes to this project are documented here. The format follows
   GitHub release, only tarballs that do not also say Linux are skipped for it.
 - Download links that do not end in a file name work, such as `/download/latest`:
   the name comes from the server, from the end of its redirects or from the
-  contents. A link to a web
-  page, a `.zip` file and a plain executable are each named as what they are.
   contents. A link to a web page, a `.zip` file and a plain executable are each
   named as what they are.
 - An AppImage for another processor is refused even when its name does not say so.

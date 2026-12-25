@@ -218,6 +218,44 @@ fn rollback_without_older_version_fails_not_found() {
     );
 }
 
+/// Where the listed app can be rolled back to.
+fn listed_older(events: &[Event]) -> Option<String> {
+    match events.last() {
+        Some(Event::Apps(apps)) => apps[0].older.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_list_says_where_a_rollback_goes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let old = fixture_tarball(tmp.path());
+    let new = tmp.path().join("unpakt-fixture-tool-2.0.tar.gz");
+    std::fs::copy(&old, &new).unwrap();
+    let mut eng = engine(tmp.path());
+    let mut install = |file: &Path| {
+        let plan = inspect(&mut eng, file);
+        let cancel = Cancel::new();
+        run(&mut eng, Cmd::Install { plan, cancel })
+    };
+    assert_eq!(listed_older(&install(&old)), None);
+    assert_eq!(listed_older(&install(&new)).as_deref(), Some("1.0"));
+
+    let id = eng.list().unwrap()[0].id.clone();
+    let events = run(&mut eng, Cmd::Rollback { id: id.clone() });
+    assert_eq!(listed_older(&events), None);
+
+    // Changes made in a terminal are seen by the next list.
+    let mut terminal = engine(tmp.path());
+    terminal.remove(&id).unwrap();
+    for file in [&old, &new] {
+        let plan = inspect(&mut terminal, file);
+        terminal.install(*plan).unwrap();
+    }
+    let events = run(&mut eng, Cmd::List);
+    assert_eq!(listed_older(&events).as_deref(), Some("1.0"));
+}
+
 #[test]
 fn remove_emits_removed_and_empty_list() {
     let tmp = tempfile::tempdir().unwrap();

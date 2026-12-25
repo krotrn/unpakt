@@ -4,11 +4,10 @@ use relm4::ComponentSender;
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
-use unpakt_core::engine::NATIVE_BACKEND;
-use unpakt_core::manifest::AppRecord;
 
 use crate::app::{App, Msg};
-use crate::state::{AppRow, Busy, Found};
+use crate::state::{AppRow, Busy, DETAIL_TITLES, Found, detail_rows, has_update_source, is_native};
+use crate::worker::ListedApp;
 
 /// The label, progress bar and Cancel button shown while an operation runs.
 /// The root page and the detail page each own one.
@@ -201,60 +200,51 @@ pub const DETAIL_TAG: &str = "detail";
 pub struct Detail {
     pub id: String,
     pub page: adw::NavigationPage,
-    version: adw::ActionRow,
+    /// One row for each of `DETAIL_TITLES`; those without a value are hidden.
+    rows: Vec<adw::ActionRow>,
     update: gtk::Button,
+    rollback: gtk::Button,
     actions: gtk::Box,
     pub busy: BusyArea,
 }
 
 impl Detail {
-    pub fn new(app: &AppRecord, has_update: bool, sender: &ComponentSender<App>) -> Self {
+    pub fn new(app: &ListedApp, has_update: bool, sender: &ComponentSender<App>) -> Self {
         let list = gtk::ListBox::new();
         list.add_css_class("boxed-list");
         list.set_selection_mode(gtk::SelectionMode::None);
-        let row = |title: &str, value: &str| {
+        let rows = DETAIL_TITLES.map(|title| {
             let row = adw::ActionRow::new();
             row.set_use_markup(false);
             row.set_title(title);
-            row.set_subtitle(value);
             row.set_subtitle_selectable(true);
             list.append(&row);
             row
-        };
-        row("Name", &app.name);
-        let version = row("Version", &app.current);
-        row("Format", app.format.as_str());
-        row("Source", &app.source.location);
-        let native = is_native(app);
-        if native {
-            row("Installation", NATIVE_NOTE);
-        }
+        });
 
         let update = gtk::Button::with_label("Update");
         update.connect_clicked({
             let sender = sender.clone();
-            let id = app.id.clone();
+            let id = app.record.id.clone();
             move |_| sender.input(Msg::UpdateApp(id.clone()))
         });
         let rollback = gtk::Button::with_label("Rollback");
         rollback.connect_clicked({
             let sender = sender.clone();
-            let id = app.id.clone();
+            let id = app.record.id.clone();
             move |_| sender.input(Msg::RollbackApp(id.clone()))
         });
         let remove = gtk::Button::with_label("Remove");
         remove.add_css_class("destructive-action");
         remove.connect_clicked({
             let sender = sender.clone();
-            let id = app.id.clone();
+            let id = app.record.id.clone();
             move |_| sender.input(Msg::RemoveClicked(id.clone()))
         });
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         actions.set_halign(gtk::Align::End);
         actions.append(&update);
-        if !native {
-            actions.append(&rollback);
-        }
+        actions.append(&rollback);
         actions.append(&remove);
 
         let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
@@ -278,35 +268,53 @@ impl Detail {
         toolbar.add_top_bar(&adw::HeaderBar::new());
         toolbar.set_content(Some(&scroll));
 
-        let page = adw::NavigationPage::new(&toolbar, &app.name);
+        let page = adw::NavigationPage::new(&toolbar, &app.record.name);
         page.set_tag(Some(DETAIL_TAG));
 
         let detail = Detail {
-            id: app.id.clone(),
+            id: app.record.id.clone(),
             page,
-            version,
+            rows: rows.into(),
             update,
+            rollback,
             actions,
             busy,
         };
-        detail.set_update_known(has_update);
+        detail.refresh(app, has_update);
         detail
     }
 
-    /// Shows the installed version and whether an update is known.
-    pub fn refresh(&self, app: &AppRecord, has_update: bool) {
-        self.version.set_subtitle(&app.current);
+    /// Shows the app as it is now, with only the buttons that can work.
+    pub fn refresh(&self, app: &ListedApp, has_update: bool) {
+        let focused = [&self.update, &self.rollback]
+            .into_iter()
+            .find(|button| button.is_focus());
+        self.page.set_title(&app.record.name);
+        let values = detail_rows(app);
+        for row in &self.rows {
+            let value = values.iter().find(|(title, _)| row.title() == *title);
+            row.set_visible(value.is_some());
+            if let Some((_, value)) = value {
+                row.set_subtitle(value);
+            }
+        }
+        self.update.set_visible(has_update_source(&app.record));
+        self.rollback.set_visible(!is_native(&app.record));
+        self.rollback.set_sensitive(app.older.is_some());
         self.set_update_known(has_update);
+        if focused.is_some_and(|button| !button.get_visible() || !button.get_sensitive()) {
+            self.park_focus();
+        }
     }
 
-    /// Puts the focus on something that stays usable while an operation runs,
-    /// so that the keys for going back work.
+    /// Puts the focus on something that is always usable, so that the keys for
+    /// going back work when the focused button is not.
     pub fn park_focus(&self) {
-        self.version.grab_focus();
+        self.rows[0].grab_focus();
     }
 
     pub fn is_focus_parked(&self) -> bool {
-        self.version.is_focus()
+        self.rows[0].is_focus()
     }
 
     /// The buttons are usable only while no operation runs.
@@ -322,13 +330,6 @@ impl Detail {
         }
     }
 }
-
-/// Whether the system package manager owns this app.
-pub fn is_native(app: &AppRecord) -> bool {
-    app.backend == NATIVE_BACKEND
-}
-
-const NATIVE_NOTE: &str = "Installed system-wide with PackageKit";
 
 /// What the remove dialog says is removed.
 pub fn remove_body(native: bool) -> &'static str {

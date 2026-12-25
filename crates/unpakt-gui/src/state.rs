@@ -5,12 +5,13 @@ use percent_encoding::percent_decode_str;
 use unpakt_core::Error;
 use unpakt_core::cancel::Cancel;
 use unpakt_core::compat::Verdict;
-use unpakt_core::engine::{AddOpts, InstallPlan, Route, UpdateInfo};
-use unpakt_core::manifest::AppRecord;
+use unpakt_core::engine::{AddOpts, InstallPlan, NATIVE_BACKEND, Route, UpdateInfo};
+use unpakt_core::manifest::{AppRecord, VersionRecord};
+use unpakt_core::model::SourceKind;
 use unpakt_core::progress::Progress;
 use unpakt_core::search::{SearchHit, SearchResults, is_search};
 
-use crate::worker::{Cmd, Event, Op};
+use crate::worker::{Cmd, Event, ListedApp, Op};
 
 /// Turns pasted or typed input into the URL or path it names. Surrounding
 /// whitespace is dropped, `file://` URIs are decoded to a path, and empty
@@ -153,9 +154,12 @@ pub struct AppRow {
 }
 
 /// The installed apps for the list view, sorted by name ignoring case.
-pub fn app_rows(apps: &[AppRecord], updates: &[UpdateInfo]) -> Vec<AppRow> {
+pub fn app_rows<'a>(
+    apps: impl IntoIterator<Item = &'a AppRecord>,
+    updates: &[UpdateInfo],
+) -> Vec<AppRow> {
     let mut rows: Vec<AppRow> = apps
-        .iter()
+        .into_iter()
         .map(|app| AppRow {
             id: app.id.clone(),
             name: app.name.clone(),
@@ -168,6 +172,67 @@ pub fn app_rows(apps: &[AppRecord], updates: &[UpdateInfo]) -> Vec<AppRow> {
         })
         .collect();
     rows.sort_by_key(|row| row.name.to_lowercase());
+    rows
+}
+
+/// Whether the system package manager owns this app.
+pub fn is_native(app: &AppRecord) -> bool {
+    app.backend == NATIVE_BACKEND
+}
+
+/// Whether there is somewhere to look for updates.
+pub fn has_update_source(app: &AppRecord) -> bool {
+    app.source.kind != SourceKind::LocalFile
+}
+
+/// The version a rollback of `app` goes to: the one before the version in use.
+/// `versions` has the newest first, as the engine returns them.
+pub fn older_version(app: &AppRecord, versions: &[VersionRecord]) -> Option<String> {
+    if is_native(app) {
+        return None;
+    }
+    let mut from_current = versions.iter().skip_while(|v| v.label != app.current);
+    from_current.nth(1).map(|v| v.label.clone())
+}
+
+/// The titles of all rows a detail page can have, in display order.
+pub const DETAIL_TITLES: [&str; 7] = [
+    "Name",
+    "Version",
+    "Format",
+    "Source",
+    "Installation",
+    "Updates",
+    "Rollback",
+];
+
+/// The rows of an app's detail page. Those about updates and rollback say why
+/// a button is missing or disabled.
+pub fn detail_rows(app: &ListedApp) -> Vec<(&'static str, String)> {
+    let record = &app.record;
+    let mut rows = vec![
+        ("Name", record.name.clone()),
+        ("Version", record.current.clone()),
+        ("Format", record.format.as_str().into()),
+        ("Source", record.source.location.clone()),
+    ];
+    let native = is_native(record);
+    if native {
+        rows.push((
+            "Installation",
+            "Installed system-wide with PackageKit".into(),
+        ));
+    }
+    if !has_update_source(record) {
+        let how = "Installed from a local file. To update it, open the newer file.";
+        rows.push(("Updates", how.into()));
+    }
+    let rollback = match &app.older {
+        _ if native => "Not possible for an app that is installed system-wide".into(),
+        Some(label) => format!("Goes back to {label}"),
+        None => "There is no older version to go back to".into(),
+    };
+    rows.push(("Rollback", rollback));
     rows
 }
 
@@ -1227,6 +1292,104 @@ mod tests {
                     update: Some("2.0".into()),
                 },
             ]
+        );
+    }
+
+    fn version(label: &str) -> VersionRecord {
+        VersionRecord {
+            label: label.into(),
+            version: None,
+            marker: None,
+            entry: "x".into(),
+            exec_kind: unpakt_core::model::ExecKind::Script,
+            installed_at: 0,
+        }
+    }
+
+    /// `record` when `labels`, the newest first, are on disk.
+    fn listed(record: AppRecord, labels: &[&str]) -> ListedApp {
+        let versions: Vec<_> = labels.iter().map(|label| version(label)).collect();
+        ListedApp {
+            older: older_version(&record, &versions),
+            record,
+        }
+    }
+
+    fn native_app() -> AppRecord {
+        AppRecord {
+            backend: NATIVE_BACKEND.into(),
+            ..app("a", "A", "2.0")
+        }
+    }
+
+    fn row<'a>(rows: &'a [(&'static str, String)], title: &str) -> Option<&'a str> {
+        let (_, value) = rows.iter().find(|(t, _)| *t == title)?;
+        Some(value)
+    }
+
+    #[test]
+    fn a_rollback_goes_to_the_version_before_the_one_in_use() {
+        let older = |current, labels: &[&str]| listed(app("a", "A", current), labels).older;
+        assert_eq!(older("3.0", &["3.0", "2.0", "1.0"]).as_deref(), Some("2.0"));
+        assert_eq!(older("2.0", &["3.0", "2.0", "1.0"]).as_deref(), Some("1.0"));
+        assert_eq!(older("1.0", &["3.0", "2.0", "1.0"]), None, "the oldest");
+        assert_eq!(older("1.0", &["1.0"]), None, "the only one");
+        assert_eq!(listed(native_app(), &["2.0", "1.0"]).older, None, "native");
+    }
+
+    #[test]
+    fn the_detail_page_says_where_a_rollback_goes() {
+        let rollback = |app: ListedApp| row(&detail_rows(&app), "Rollback").map(str::to_string);
+        assert_eq!(
+            rollback(listed(app("a", "A", "2.0"), &["2.0", "1.0"])).as_deref(),
+            Some("Goes back to 1.0")
+        );
+        assert_eq!(
+            rollback(listed(app("a", "A", "1.0"), &["2.0", "1.0"])).as_deref(),
+            Some("There is no older version to go back to")
+        );
+        assert_eq!(
+            rollback(listed(native_app(), &["2.0"])).as_deref(),
+            Some("Not possible for an app that is installed system-wide")
+        );
+    }
+
+    #[test]
+    fn an_app_from_a_file_is_updated_by_opening_the_newer_file() {
+        let file = app("a", "A", "1.0");
+        assert!(!has_update_source(&file));
+        assert_eq!(
+            row(&detail_rows(&listed(file.clone(), &["1.0"])), "Updates"),
+            Some("Installed from a local file. To update it, open the newer file.")
+        );
+
+        for kind in [SourceKind::Github, SourceKind::DirectUrl] {
+            let mut linked = file.clone();
+            linked.source.kind = kind;
+            assert!(has_update_source(&linked));
+            assert_eq!(
+                row(&detail_rows(&listed(linked, &["1.0"])), "Updates"),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn every_detail_row_has_its_place() {
+        for app in [
+            listed(native_app(), &["2.0"]),
+            listed(app("a", "A", "1"), &["1"]),
+        ] {
+            let rows = detail_rows(&app);
+            let places = rows
+                .iter()
+                .map(|(title, _)| DETAIL_TITLES.iter().position(|t| t == title).unwrap());
+            assert!(places.is_sorted(), "{rows:?}");
+        }
+        let native = detail_rows(&listed(native_app(), &["2.0"]));
+        assert_eq!(
+            row(&native, "Installation"),
+            Some("Installed system-wide with PackageKit")
         );
     }
 

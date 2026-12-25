@@ -7,16 +7,15 @@ use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk::{self, gdk, gio, glib};
 use relm4::{Component, ComponentParts, ComponentSender, SimpleComponent, WorkerController};
-use unpakt_core::manifest::AppRecord;
 use unpakt_core::search::{SearchHit, is_search};
 
 use crate::apps::{self, AppList, BusyArea, Detail};
 use crate::review;
 use crate::state::{
-    Busy, Effect, Model, ReviewAction, app_rows, compat_findings, normalize_input, review_action,
-    row_to_focus,
+    Busy, Effect, Model, ReviewAction, app_rows, compat_findings, is_native, normalize_input,
+    review_action, row_to_focus,
 };
-use crate::worker::{Cmd, EngineWorker, Event, Op};
+use crate::worker::{Cmd, EngineWorker, Event, ListedApp, Op};
 
 /// The label of the button beside the entry, while that has no link or path.
 const SEARCH: &str = "Search";
@@ -62,7 +61,7 @@ pub struct App {
     /// Set once the window may close without asking the model again.
     may_close: Rc<Cell<bool>>,
     /// The installed apps behind the list.
-    apps: Vec<AppRecord>,
+    apps: Vec<ListedApp>,
     /// The list that shows them, once they are known.
     list: Option<AppList>,
     /// The widget that lost the focus when the running operation disabled it.
@@ -397,9 +396,9 @@ impl SimpleComponent for App {
             }
             Msg::RemoveClicked(id) => {
                 if self.model.busy == Busy::Idle {
-                    let app = self.apps.iter().find(|a| a.id == id);
-                    let name = app.map_or_else(|| id.clone(), |a| a.name.clone());
-                    let native = app.is_some_and(apps::is_native);
+                    let app = self.apps.iter().find(|a| a.record.id == id);
+                    let name = app.map_or_else(|| id.clone(), |a| a.record.name.clone());
+                    let native = app.is_some_and(|a| is_native(&a.record));
                     self.ask(
                         &apps::remove_dialog(&name, native),
                         &sender,
@@ -480,7 +479,7 @@ impl App {
         if self.detail.is_some() {
             return;
         }
-        if let Some(app) = self.apps.iter().find(|a| a.id == id) {
+        if let Some(app) = self.apps.iter().find(|a| a.record.id == id) {
             let detail = Detail::new(app, self.model.has_update(id), sender);
             self.ui.nav.push(&detail.page);
             detail.set_idle(self.model.busy == Busy::Idle);
@@ -523,12 +522,12 @@ impl App {
 
     /// Redraws the list and the open detail page from the current data.
     fn render_apps(&mut self, sender: &ComponentSender<Self>) {
-        let rows = app_rows(&self.apps, &self.model.updates);
+        let rows = app_rows(self.apps.iter().map(|app| &app.record), &self.model.updates);
         if self.list.as_ref().is_none_or(|list| list.rows != rows) {
             self.replace_list(AppList::new(rows, sender));
         }
         if let Some(detail) = &self.detail {
-            match self.apps.iter().find(|a| a.id == detail.id) {
+            match self.apps.iter().find(|a| a.record.id == detail.id) {
                 Some(app) => detail.refresh(app, self.model.has_update(&detail.id)),
                 None => self.leave_detail(),
             }

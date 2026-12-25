@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- An `.rpm` for Fedora and openSUSE Tumbleweed, with the desktop app and the
+  command line. `unpakt self update` and `unpakt self uninstall` handle it with
+  `dnf` or `zypper`.
+
 ### Fixed
 
 - The Arch package lists every package it uses itself (`glib2`, `libgcc` and

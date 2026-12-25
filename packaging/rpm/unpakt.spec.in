@@ -1,0 +1,36 @@
+# Packages the files that build.sh put into @STAGE@; nothing is compiled here.
+Name:           unpakt
+Version:        @VERSION@
+Release:        1
+Summary:        Install, update and roll back portable apps and packages per user
+License:        MIT OR Apache-2.0
+URL:            https://github.com/krotrn/unpakt
+Packager:       krotrn <krotrn.ks@gmail.com>
+# rpmbuild adds the libraries both programs link, by soname: Fedora and openSUSE
+# have the same ones in packages of different names.
+Requires:       hicolor-icon-theme
+Recommends:     libfuse.so.2()(64bit)
+
+%description
+unpakt installs AppImages, tarballs and deb, rpm and pacman packages into your
+home directory, adds launcher entries and a command on PATH, and can update or
+roll back each app. Packages are unpacked, never run, and checked first for
+whether they will work on this system. It comes with a command line tool
+(unpakt) and a GTK 4 / libadwaita interface (unpakt-gui).
+
+Running AppImages directly needs FUSE 2; without it unpakt extracts them.
+
+%install
+cp -a @STAGE@/. %{buildroot}/
+
+%files
+%license /usr/share/licenses/unpakt
+%doc /usr/share/doc/unpakt
+/usr/bin/unpakt
+/usr/bin/unpakt-gui
+/usr/share/applications/io.github.krotrn.Unpakt.desktop
+/usr/share/metainfo/io.github.krotrn.Unpakt.metainfo.xml
+/usr/share/icons/hicolor/scalable/apps/io.github.krotrn.Unpakt.svg
+/usr/share/bash-completion/completions/unpakt
+/usr/share/zsh/site-functions/_unpakt
+/usr/share/fish/vendor_completions.d/unpakt.fish

@@ -298,6 +298,9 @@ ask; only `--yes` lets it go on.
   `arch-repo` release (signed when a key is configured).
 - `packaging/deb/`: `build.sh` and `control.in` build the `.deb` for Debian 13+ /
   Ubuntu 24.04+.
+- `packaging/rpm/`: `build.sh` and `unpakt.spec.in` build one `.rpm` for Fedora
+  and openSUSE, on Ubuntu 24.04 like the `.deb`. It asks for libraries by
+  soname, because the two name their packages differently.
 - `packaging/appimage/`: `build.sh` builds the AppImage with linuxdeploy and
   the GTK plugin (pinned by checksum); `AppRun` starts the GUI, or the CLI when
   invoked as `unpakt` or with `cli` as the first argument.

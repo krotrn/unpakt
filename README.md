@@ -153,6 +153,20 @@ sudo apt install "./unpakt_${v}-1_amd64.deb"
 
 There is no apt repository yet: to update, install the newer `.deb` the same way.
 
+### Fedora / openSUSE
+
+Fedora and openSUSE Tumbleweed, from the first release after 0.4.0.
+
+```sh
+curl -fLO "https://github.com/krotrn/unpakt/releases/download/v$v/unpakt-$v-1.x86_64.rpm"
+sudo dnf install "./unpakt-$v-1.x86_64.rpm"                             # Fedora
+sudo zypper install --allow-unsigned-rpm "./unpakt-$v-1.x86_64.rpm"     # openSUSE
+```
+
+There is no dnf or zypper repository yet: to update, run `unpakt self update` or
+install the newer `.rpm` the same way. `get.sh` installs the AppImage on these
+systems, so use one or the other.
+
 ### AppImage (any distribution, GUI and command line)
 
 ```sh
@@ -204,15 +218,15 @@ is optional and lets unpakt run AppImages without extracting them.
 
 `unpakt self update` updates unpakt the same way it was installed (see
 [Updating or removing unpakt itself](#updating-or-removing-unpakt-itself)).
-Or by hand: `sudo pacman -Syu`, the newer `.deb`, AppImage or binary, or
+Or by hand: `sudo pacman -Syu`, the newer `.deb`, `.rpm`, AppImage or binary, or
 `install.sh` from a newer checkout. Installed apps and their records are kept.
 
 ## Shell completion
 
-The Arch and Debian/Ubuntu packages install completions for bash, zsh and
-fish, and `get.sh` installs the bash and fish ones for your user. To install
-them yourself, pick your shell (`install -D` creates the folder when it doesn't
-exist yet):
+The Arch, Debian/Ubuntu and Fedora/openSUSE packages install completions for
+bash, zsh and fish, and `get.sh` installs the bash and fish ones for your user.
+To install them yourself, pick your shell (`install -D` creates the folder when
+it doesn't exist yet):
 
 ```sh
 unpakt completion bash | install -Dm644 /dev/stdin ~/.local/share/bash-completion/completions/unpakt

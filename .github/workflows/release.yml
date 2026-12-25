@@ -3,7 +3,7 @@ name: Release
 # One pipeline for a tagged release, publishing only after everything passed:
 #
 #   verify ──► ci (lint, tests, MSRV, static CLI) ──┐
-#          └─► packages (Arch, .deb, AppImage) ─────┴─► attest (checksums, signature, provenance)
+#          └─► packages (Arch, .deb, .rpm, AppImage) ┴─► attest (checksums, signature, provenance)
 #                                                         ├─► GitHub release (notes from CHANGELOG.md)
 #                                                         ├─► pacman repo ("arch-repo" release)
 #                                                         ├─► AUR        (needs AUR_SSH_PRIVATE_KEY)
@@ -90,7 +90,7 @@ jobs:
           mkdir release
           cp artifacts/unpakt-x86_64-linux-musl/unpakt "release/unpakt-$VERSION-x86_64-linux-musl"
           cp artifacts/appimage/*.AppImage "release/unpakt-$VERSION-x86_64.AppImage"
-          cp artifacts/deb-package/*.deb artifacts/arch-package/*.pkg.tar.zst release/
+          cp artifacts/deb-package/*.deb artifacts/rpm-package/*.rpm artifacts/arch-package/*.pkg.tar.zst release/
           chmod +x "release/unpakt-$VERSION-x86_64-linux-musl" "release/unpakt-$VERSION-x86_64.AppImage"
           (cd release && sha256sum -- * > SHA256SUMS)
           ls -l release

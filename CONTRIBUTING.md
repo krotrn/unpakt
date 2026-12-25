@@ -78,7 +78,7 @@ version. It runs `scripts/bump_version.py`, which updates the version files,
 the metainfo release entry and turns `## [Unreleased]` in the changelog into
 the new version's section; then it commits, tags `vX.Y.Z` and starts the
 **Release** workflow. Release checks that the versions agree with the tag, runs
-the full CI and the package builds (Arch, `.deb`, AppImage), then publishes the
+the full CI and the package builds (Arch, `.deb`, `.rpm`, AppImage), then publishes the
 GitHub release with `SHA256SUMS` and build provenance, the pacman repository,
 and, when the secrets are set, the AUR, crates.io and a minisign signature. See
 `.github/workflows` and the release secrets in the README.

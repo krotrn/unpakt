@@ -192,6 +192,119 @@ jobs:
           path: gui.png
           if-no-files-found: ignore
 
+  rpm:
+    name: Build Fedora/openSUSE package
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Built where the .deb is: the oldest glibc, GTK and libadwaita supported.
+    container: ubuntu:24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential pkg-config libgtk-4-dev libadwaita-1-dev rpm file \
+            git curl ca-certificates
+
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+
+      - name: Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          packaging/rpm/build.sh
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: rpm-package
+          if-no-files-found: error
+          path: packaging/rpm/out/*.rpm
+
+  rpm-install:
+    name: Install .rpm on ${{ matrix.name }}
+    needs: rpm
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: ${{ matrix.image }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Fedora
+            image: fedora:latest
+            install: dnf install -y
+            tools: >-
+              python3 xorg-x11-server-Xvfb xwininfo dbus-daemon dbus-tools
+              ImageMagick dejavu-sans-fonts desktop-file-utils appstream
+            remove: dnf remove -y
+          - name: openSUSE Tumbleweed
+            image: opensuse/tumbleweed
+            install: zypper --non-interactive install --allow-unsigned-rpm
+            tools: >-
+              python3 xorg-x11-server-Xvfb xwininfo dbus-1-daemon
+              ImageMagick dejavu-fonts desktop-file-utils AppStream
+            remove: zypper --non-interactive remove
+    steps:
+      # checkout unpacks with tar and gzip, which openSUSE's image lacks.
+      - name: Install tar
+        run: ${{ matrix.install }} tar gzip
+
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download package
+        uses: actions/download-artifact@v8
+        with:
+          name: rpm-package
+          path: rpm
+
+      # On its own first, so a library the package doesn't ask for is missing.
+      - name: Install and smoke test
+        run: |
+          ${{ matrix.install }} ./rpm/*.rpm
+          unpakt --version
+          unpakt --help >/dev/null
+          if ldd /usr/bin/unpakt-gui | grep 'not found'; then
+            echo "::error::unpakt-gui has unresolved libraries on ${{ matrix.name }}"
+            exit 1
+          fi
+          rpm -V unpakt
+
+      - name: Desktop app starts
+        run: |
+          ${{ matrix.install }} ${{ matrix.tools }}
+          desktop-file-validate /usr/share/applications/io.github.krotrn.Unpakt.desktop
+          appstreamcli validate --no-net /usr/share/metainfo/io.github.krotrn.Unpakt.metainfo.xml
+          dbus-run-session -- python3 scripts/gui_smoke.py --screenshot gui.png unpakt-gui
+
+      - name: Upload screenshot
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gui-screenshot-rpm-${{ strategy.job-index }}
+          path: gui.png
+          if-no-files-found: ignore
+
+      - name: Uninstall
+        run: |
+          ${{ matrix.remove }} unpakt
+          test ! -e /usr/bin/unpakt
+
   appimage:
     name: Build AppImage
     runs-on: ubuntu-latest

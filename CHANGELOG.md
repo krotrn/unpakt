@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+unpakt now comes as a system package for Fedora and openSUSE too. Installed apps
+and their records are kept.
+
 ### Added
 
 - An `.rpm` for Fedora and openSUSE Tumbleweed, with the desktop app and the

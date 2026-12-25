@@ -109,7 +109,7 @@ curl -fsSL https://raw.githubusercontent.com/krotrn/unpakt/main/get.sh | sh
 
 It picks the package for your system: the pacman repository on Arch and its
 derivatives, the release `.deb` on Debian 13+ / Ubuntu 24.04+ and theirs, the
-release `.rpm` on Fedora and openSUSE (from the first release after 0.4.0), and
+release `.rpm` on Fedora and openSUSE (from unpakt 0.5.0), and
 the AppImage (with `unpakt` and `unpakt-gui` commands and a launcher entry, in
 `~/.local`) everywhere else. Without a graphical session, or where the desktop
 app can't run (glibc older than 2.39, musl), it installs only the static
@@ -156,7 +156,7 @@ There is no apt repository yet: to update, install the newer `.deb` the same way
 
 ### Fedora / openSUSE
 
-Fedora and openSUSE Tumbleweed, from the first release after 0.4.0.
+Fedora and openSUSE Tumbleweed, from unpakt 0.5.0.
 
 ```sh
 curl -fLO "https://github.com/krotrn/unpakt/releases/download/v$v/unpakt-$v-1.x86_64.rpm"

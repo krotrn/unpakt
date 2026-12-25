@@ -1258,8 +1258,8 @@ mod package_updates {
         );
         let id = install_risky(&mut engine);
 
-        let portable = tarball(src.path(), "2.0");
-        let portable_name = portable.0.clone();
+        let portable_name = format!("app-2.0-{}.tar.gz", std::env::consts::ARCH);
+        let portable = (portable_name.clone(), tarball(src.path(), "2.0").1);
         forge.publish(
             "2.0.0",
             vec![

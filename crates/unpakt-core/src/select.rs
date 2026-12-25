@@ -162,13 +162,10 @@ fn score_among(
     // rejected above, so an arch token must not lift a package over an AppImage
     // or tarball.
     let is_package = kind.family().is_some();
-    let names_any = |words: &[&str]| tokens.iter().any(|t| words.contains(&t.as_str()));
-    let names_host = names_any(host.arch.aliases());
-    if names_host && !is_package {
+    if !is_package && names_any(&tokens, host.arch.aliases()) {
         score += 40;
     }
-    // Releases leave the processor out when it is the usual one, x86_64.
-    if host.arch != Arch::X86_64 && !names_host && !names_any(&NEUTRAL_ARCHES) {
+    if !tokens_fit_processor(&tokens, &host.arch) {
         score -= UNNAMED_ARCH_PENALTY;
     }
     let linux = tokens.iter().any(|t| t == "linux");
@@ -313,6 +310,23 @@ fn other_processor(name: &str) -> Error {
     Error::Unsupported(format!("{name} is for another processor"))
 }
 
+fn names_any(tokens: &[String], words: &[&str]) -> bool {
+    tokens.iter().any(|t| words.contains(&t.as_str()))
+}
+
+/// Whether an asset with these words, none of which is another processor, is
+/// likely for this one. Releases leave out the usual one, x86_64.
+fn tokens_fit_processor(tokens: &[String], host_arch: &Arch) -> bool {
+    *host_arch == Arch::X86_64
+        || names_any(tokens, host_arch.aliases())
+        || names_any(tokens, &NEUTRAL_ARCHES)
+}
+
+/// Whether `asset`, one that [`choose`] picks, is likely for the host's processor.
+pub(crate) fn likely_fits_processor(asset: &Asset, host: &Host) -> bool {
+    tokens_fit_processor(&tokens(&asset.name.to_ascii_lowercase()), &host.arch)
+}
+
 fn has_foreign_arch(tokens: &[String], host_arch: &Arch) -> bool {
     let host_aliases = host_arch.aliases();
     let host_name = match host_arch {
@@ -401,6 +415,20 @@ mod tests {
             pick("ubuntu", &["app-1.0-arm64-debug.deb", "App-1.0.AppImage"]),
             "App-1.0.AppImage"
         );
+        // Only one that is likely to run is worth offering as an alternative.
+        let arm = Host {
+            arch: Arch::Aarch64,
+            ..host_of("ubuntu")
+        };
+        for (name, on_arm) in [
+            ("App-1.0.AppImage", false),
+            ("App-1.0-arm64.AppImage", true),
+            ("app-1.0-noarch.tar.gz", true),
+        ] {
+            let asset = &assets(&[name])[0];
+            assert_eq!(likely_fits_processor(asset, &arm), on_arm, "{name}");
+            assert!(likely_fits_processor(asset, &host_of("ubuntu")), "{name}");
+        }
         // Most releases that name no processor are for x86_64.
         let names = assets(&["app_1.0_amd64.deb", "App-1.0.AppImage"]);
         assert_eq!(

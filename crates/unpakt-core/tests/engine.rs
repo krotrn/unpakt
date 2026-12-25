@@ -880,11 +880,12 @@ mod package_gate {
         let root = tempfile::tempdir().unwrap();
         let engine = engine_on(root.path(), Host::detect(), Some(&forge));
         let (name, path) = deb_with_elf(src.path(), "1.0.0", &["libnotthere.so.9"], &[], false);
+        let portable = format!("foo-1.0-{}.AppImage", std::env::consts::ARCH);
         forge.publish(
             "1.0.0",
             vec![
                 (name, std::fs::read(path).unwrap()),
-                ("foo-1.0.AppImage".to_string(), b"x".to_vec()),
+                (portable.clone(), b"x".to_vec()),
             ],
         );
         let opts = AddOpts {
@@ -893,7 +894,7 @@ mod package_gate {
         };
         let plan = engine.inspect("https://github.com/o/r", opts).unwrap();
         let alternative = plan.alternative.clone().unwrap();
-        assert_eq!(alternative.asset, "foo-1.0.AppImage");
+        assert_eq!(alternative.asset, portable);
         assert_eq!(alternative.format, FormatKind::AppImage);
         let m = plan.blocked().unwrap();
         assert!(!m.contains("--"), "front-end flags leaked into {m}");

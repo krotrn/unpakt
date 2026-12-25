@@ -45,7 +45,9 @@ use crate::packagekit::{PackageKit, Unavailable};
 use crate::progress::{Progress, ProgressFn};
 use crate::recover::{Recovered, done_journals, journals, recover};
 use crate::search::{self, SearchResults};
-use crate::select::{ELF_MACHINE_END, check_machine, check_processor, choose};
+use crate::select::{
+    ELF_MACHINE_END, check_machine, check_processor, choose, likely_fits_processor,
+};
 use crate::source::{latest, resolve, to_download};
 use crate::version::is_newer;
 use crate::{Layout, Txn};
@@ -1212,6 +1214,7 @@ impl Engine {
                 .find_map(|kind| {
                     choose(&release.assets, &self.host, pattern.as_ref(), Some(kind))
                         .ok()
+                        .filter(|a| likely_fits_processor(a, &self.host))
                         .map(|a| Alternative {
                             asset: a.name.clone(),
                             format: kind,

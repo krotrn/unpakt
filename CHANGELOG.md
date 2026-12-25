@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The Arch package lists every package it uses itself (`glib2`, `libgcc` and
+  `hicolor-icon-theme`), and no longer pulls in all of `gcc-libs`.
+
 ## [0.4.0] - 2026-12-25
 
 Find apps by name, update apps you installed from a file, and more than thirty

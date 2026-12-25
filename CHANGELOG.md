@@ -6,12 +6,33 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+Find apps by name, update apps you installed from a file, and more than thirty
+fixes: updates that were missed, wrong files picked from a release, downloads that
+could not be cancelled, and a desktop app that lost files, buttons and the keyboard
+focus. Installed apps and their records are kept.
+
 ### Added
 
 - Find apps by name: `unpakt search <name>` lists matches from the AppImage
   catalogue and GitHub and installs the one you pick, and the desktop app searches
   when you type a name instead of a link. An app without a published release, and
   a used-up GitHub request limit, are now explained in words.
+
+### Changed
+
+- An app installed from a local file can be updated: `unpakt add` with the newer
+  file, or opening it in the app, installs the new version next to the old one and
+  keeps the command and launcher choices, and `rollback` goes back. A file that
+  gives the same app id counts as another version of that app, even if it is a
+  different app; the summary names the version it replaces, and `--id` keeps the
+  two apart.
+- `add`, `inspect` and the app warn when a new command would run instead of one
+  your system has. A package can no longer take `sudo`, `ssh`, `passwd` and
+  similar commands by itself; pass `--command` or `--force` to allow it.
+- An app installed from a download URL is reported as `check failed`, not as up
+  to date, when there is no network or the link is gone (404, 410 or a server
+  error). `update` still updates the other apps and exits with status 1.
+- An AppImage for another processor is refused even when its name does not say so.
 
 ### Fixed
 
@@ -55,9 +76,6 @@ All notable changes to this project are documented here. The format follows
   one named like the app in any spelling (`MongoDB Compass` for
   `mongodb-compass`). Crash handlers and `chrome-sandbox` are no longer picked
   over the app; `--entry` still accepts them.
-- An app installed from a download URL is reported as `check failed`, not as up
-  to date, when there is no network or the link is gone (404, 410 or a server
-  error). `update` still updates the other apps and exits with status 1.
 - `unpakt list | head -1` no longer crashes, and `add`, `update`, `remove` and
   `rollback` finish their work when nothing reads their output any more. Output
   that cannot be written for another reason, such as a full disk, is reported
@@ -76,9 +94,6 @@ All notable changes to this project are documented here. The format follows
 - Installing an app whose command another app already has names that app and
   suggests `--command`. With `--force` the new app takes the command over, and
   removing or updating the old app no longer deletes or changes it.
-- `add`, `inspect` and the app warn when a new command would run instead of one
-  your system has. A package can no longer take `sudo`, `ssh`, `passwd` and
-  similar commands by itself; pass `--command` or `--force` to allow it.
 - `unpakt doctor` reports an app whose program is missing, empty or not
   executable, for example after a power cut, instead of calling it intact.
 - Updates are found for release tags that are not plain versions. `1.27.1b` after
@@ -92,9 +107,6 @@ All notable changes to this project are documented here. The format follows
 - Cancel and Ctrl-C work while a server is silent, before it answers or in the
   middle of a download. A server that stays silent for a minute is given up,
   instead of after 30 minutes.
-- An app installed from a local file can be updated: `unpakt add` with the newer
-  file, or opening it in the app, installs the new version next to the old one and
-  keeps the command and launcher choices, and `rollback` goes back.
 - Opening a file with the desktop app, or starting it again, while its window is
   open no longer leaves a process behind that never exits.
 - A file opened while the desktop app shows an install review replaces that
@@ -111,7 +123,6 @@ All notable changes to this project are documented here. The format follows
   the name comes from the server, from the end of its redirects or from the
   contents. A link to a web page, a `.zip` file and a plain executable are each
   named as what they are.
-- An AppImage for another processor is refused even when its name does not say so.
 - The desktop app keeps the keyboard focus after an update or a rollback, so
   Escape and Alt+Left go back again. The installed list keeps its position and
   the selected app when you return to the window, also when an app was added or

@@ -38,7 +38,8 @@ terminal (`unpakt`) or from the GTK 4 / libadwaita app (`unpakt-gui`).
 - **An update broke your app.** The last three versions stay on disk, so
   `unpakt rollback` is instant.
 - **Installs that can't leave a mess.** Every install, update and removal is a
-  transaction: Ctrl-C, an error or a power cut is undone on the next run.
+  transaction: Ctrl-C, an error or a power cut is undone on the next run. (A
+  partial download stays in the cache until a later download clears it, after a day.)
 
 ## See before you install
 
@@ -59,6 +60,7 @@ entry:   opt/Obsidian/obsidian
   other: opt/Obsidian/chrome_crashpad_handler
 command: obsidian
 desktop: yes
+route:   extract to your user directory
 Compatibility: ok
   note: postinst would set the setuid bit (chmod 4755 '/opt/Obsidian/chrome-sandbox' || true); it is not set
   note: postinst was not run; first unrecognized line: if type update-alternatives >/dev/null 2>&1; then
@@ -121,7 +123,7 @@ Or install it yourself. Every release is on the
 use the version in `v`, so set it to the release you want.
 
 ```sh
-v=0.1.0
+v=0.3.0
 ```
 
 ### Arch Linux and derivatives
@@ -245,7 +247,8 @@ installs the latest release and picks the asset that fits x86_64:
 unpakt add https://github.com/owner/repo
 ```
 
-From a download URL, or from a file you already have:
+From a download URL (it need not end in a file name), or from a file you already
+have:
 
 ```sh
 unpakt add https://example.com/downloads/App-1.2.3-x86_64.AppImage
@@ -400,8 +403,8 @@ Native apps differ from the ones in your home directory:
 - If the package was removed outside unpakt, `update` refuses, and
   `unpakt remove` forgets the app.
 
-Exit status is 2 when a command is refused (including missing consent) and 1
-on an error.
+Exit status is 2 when a command is refused (including missing consent) or used
+wrongly, such as an unknown option, and 1 on an error.
 
 ### Where files go
 
@@ -415,7 +418,7 @@ on an error.
 | Downloads (temporary) | `~/.cache/unpakt/downloads/` |
 
 Make sure `~/.local/bin` is on your `PATH`; `unpakt doctor` tells you if it
-is not. Set `UNPAKT_ROOT` to a directory to use it in place of your home
+is not. Set `UNPAKT_ROOT` to the full path of a directory to use it in place of your home
 directory, for example to try unpakt without touching your real setup:
 
 ```sh
@@ -491,7 +494,8 @@ A `needs-container` package cannot be installed.
 ask on the terminal; without one they refuse unless you pass `--yes`.
 
 **`unsupported: ...`.** unpakt installs AppImages, tarballs and deb, rpm and
-pacman packages. A `.zip` or a bare executable is refused.
+pacman packages. The message says what the file is instead, such as a `.zip`, a plain
+executable or a web page. For a web page, use the link of the download itself.
 
 ## FAQ
 

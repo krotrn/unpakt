@@ -28,7 +28,12 @@ GitHub lookup.
 ## Installing a `.deb`, `.rpm` or pacman package
 
 A package is made for one distribution and expects to be installed by its
-package manager, as root. unpakt does something different and safer:
+package manager, as root. If the package is a `.deb` or `.rpm` for your own kind
+of distribution and PackageKit is available, unpakt offers exactly that: it asks
+first, and after you agree your package manager installs the app for the whole
+system and runs the package's install scripts. `unpakt add --extract` opts out.
+
+In every other case unpakt does something different and safer:
 
 1. **It reads the package without running anything.** That includes the
    package's install scripts: unpakt reads them as text and never runs them.
@@ -52,14 +57,15 @@ package manager, as root. unpakt does something different and safer:
    `/usr` so they point inside that folder, and adds the launcher entry, icon
    and command as for any other app.
 
-Nothing goes into `/usr`, `/opt` or `/etc`, and your package manager never
+This way nothing goes into `/usr`, `/opt` or `/etc`, and your package manager never
 sees the app, so it cannot conflict with the system's own packages. If you do
 want it installed system-wide, unpakt prints the `apt`, `dnf` or `pacman`
 command for you to run yourself.
 
 ## Where things go
 
-Everything is inside your home directory.
+Everything is inside your home directory, except apps you let your package manager
+install.
 
 | What | Where |
 | --- | --- |
@@ -95,9 +101,9 @@ app.
 
 `unpakt rollback <app>` switches the app back to the previous version. It is
 quick, since the older version is still on disk, and it deletes nothing. The
-menu entry and icon stay; only what they launch changes. Running
-For a GitHub app, `unpakt update` afterwards moves forward again without
-downloading that version a second time.
+menu entry and icon stay; only what they launch changes. For a
+GitHub app, running `unpakt update` afterwards moves forward again without downloading that
+version a second time.
 
 ## If the power goes out mid-install
 
@@ -120,12 +126,14 @@ the GUI while a command is running), it waits for the first and then goes on.
 
 ## What unpakt never touches
 
-- It never asks for root and never uses `sudo`.
-- It writes only under your home directory: `~/.local/share`, `~/.local/bin`
+- It never uses `sudo` and never sees your password. When you agree to install a
+  package for the whole system, PackageKit asks for the permission itself.
+- It writes only under your home directory itself: `~/.local/share`, `~/.local/bin`
   and `~/.cache`. It does not touch `/usr`, `/opt` or `/etc`.
 - It does not run the apps it installs, other than asking the desktop to
   refresh its menu (`update-desktop-database`, if you have it).
-- It never runs a package's install scripts.
+- It never runs a package's install scripts. Your package manager does, for a
+  package you agreed to install for the whole system.
 - It does not run in the background and does not start with your session.
 - It does not verify the signatures of the apps it installs yet, so install
   apps from sources you trust.

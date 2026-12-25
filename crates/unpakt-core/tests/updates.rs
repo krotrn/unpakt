@@ -1395,3 +1395,28 @@ fn a_command_the_user_replaced_is_not_called_another_apps() {
     let err = install_other(&mut engine, src.path(), &id, false).unwrap_err();
     assert!(err.to_string().contains("not managed by unpakt"), "{err}");
 }
+
+#[test]
+fn releases_whose_tags_are_not_plain_versions_are_offered() {
+    for (old, new) in [
+        ("1.27b", "1.27.1b"),
+        ("build-ffeb16fe0c2a", "build-127867be4d1c"),
+    ] {
+        let forge = MockForge::start();
+        let src = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let mut engine = engine(root.path(), &forge);
+
+        publish(&forge, src.path(), old);
+        let id = install_latest(&mut engine);
+        assert!(engine.check_updates(None).unwrap().updates.is_empty());
+
+        publish(&forge, src.path(), new);
+        let updates = engine.check_updates(None).unwrap().updates;
+        assert_eq!(updates.len(), 1, "{old} -> {new}");
+        assert_eq!(updates[0].latest, new);
+        assert_eq!(engine.update(&id).unwrap().as_deref(), Some(new));
+        assert_eq!(engine.update(&id).unwrap(), None);
+        assert_eq!(engine.rollback(&id).unwrap(), old);
+    }
+}

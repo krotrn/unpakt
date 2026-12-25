@@ -535,7 +535,8 @@ them with unpakt until you install it again. `unpakt self uninstall --purge`
 removes the apps as well.
 
 **How does `update` know there is a new version?** For a GitHub repo it
-compares the latest release tag with the installed one. For a download URL it
+compares the latest release tag with the installed one; when two tags have no
+order, such as commit names, the latest release counts as new. For a download URL it
 compares the server's `ETag` or `Last-Modified` header; a file rebuilt under the
 same version is installed as `<version>+<content hash>`. When the source cannot
 be asked (no network, or the link is gone), `update` reports the app as `check

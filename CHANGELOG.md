@@ -81,6 +81,9 @@ All notable changes to this project are documented here. The format follows
   similar commands by itself; pass `--command` or `--force` to allow it.
 - `unpakt doctor` reports an app whose program is missing, empty or not
   executable, for example after a power cut, instead of calling it intact.
+- Updates are found for release tags that are not plain versions. `1.27.1b` after
+  `1.27b` (Zen Browser) and releases named after a commit (RPCS3) were taken for
+  no update.
 
 ### Security
 

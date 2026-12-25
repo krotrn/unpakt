@@ -1,19 +1,27 @@
 use std::cmp::Ordering;
 
-/// Compares two release tags leniently. Tags that parse as semver (after
-/// padding to three numeric parts) compare as semver; anything else is split
-/// into digit and non-digit runs, compared numerically and lexically.
-pub fn compare(a: &str, b: &str) -> Ordering {
-    let (a, b) = (strip_tag(a), strip_tag(b));
-    match (parse_semver(a), parse_semver(b)) {
-        (Some(x), Some(y)) => x.cmp(&y),
-        _ => compare_chunks(a, b),
+/// Orders two release tags by the version they name: the first dotted number,
+/// then what follows it. `None` when the tags do not tell, for example when
+/// they name commits (`build-1a2b3c4`) or only words (`stable`).
+pub fn compare(a: &str, b: &str) -> Option<Ordering> {
+    let (a, b) = (without_build_metadata(a), without_build_metadata(b));
+    if a == b {
+        return Some(Ordering::Equal);
+    }
+    let ((core_a, rest_a), (core_b, rest_b)) = (split_core(a)?, split_core(b)?);
+    match compare_dotted(core_a, core_b) {
+        Ordering::Equal => compare_rest(rest_a, rest_b),
+        decided => Some(decided),
     }
 }
 
-/// True when `candidate` sorts strictly after `current`.
-pub fn is_newer(candidate: &str, current: &str) -> bool {
-    compare(candidate, current) == Ordering::Greater
+/// Whether the latest release, tagged `latest`, should replace `current`. When
+/// the tags have no order the publisher's word counts: any other tag does.
+pub fn is_newer(latest: &str, current: &str) -> bool {
+    match compare(latest, current) {
+        Some(ordering) => ordering == Ordering::Greater,
+        None => latest != current,
+    }
 }
 
 /// Compares two deb, rpm or pacman versions, `[epoch:]upstream[-revision]`.
@@ -105,61 +113,109 @@ fn take_run(s: &[u8], numeric: bool) -> (&str, &[u8]) {
     (std::str::from_utf8(&s[..end]).unwrap_or(""), &s[end..])
 }
 
-fn strip_tag(tag: &str) -> &str {
-    let tag = tag.strip_prefix("release-").unwrap_or(tag);
-    tag.strip_prefix(['v', 'V']).unwrap_or(tag)
+fn without_build_metadata(tag: &str) -> &str {
+    tag.split_once('+').map_or(tag, |(head, _)| head)
 }
 
-fn parse_semver(tag: &str) -> Option<semver::Version> {
-    // Build metadata is ignored when ordering, as in semver's own precedence rules.
-    let tag = tag.split_once('+').map_or(tag, |(head, _)| head);
-    let core_end = tag.find(['-', '+']).unwrap_or(tag.len());
-    let (core, suffix) = tag.split_at(core_end);
-    let parts: Vec<&str> = core.split('.').collect();
-    if parts.len() > 3 || parts.iter().any(|p| !is_digits(p)) {
+/// The first dotted number of `tag` and what follows it. `None` when there is
+/// no number, or when it is only part of a commit id.
+fn split_core(tag: &str) -> Option<(&str, &str)> {
+    let start = tag.find(|c: char| c.is_ascii_digit())?;
+    let word_start = tag[..start]
+        .trim_end_matches(|c: char| c.is_ascii_alphanumeric())
+        .len();
+    if words(&tag[word_start..]).next().is_some_and(is_commit_id) {
         return None;
     }
-    let mut padded = core.to_string();
-    for _ in parts.len()..3 {
-        padded.push_str(".0");
-    }
-    padded.push_str(suffix);
-    semver::Version::parse(&padded).ok()
+    let tag = &tag[start..];
+    let end = tag
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(tag.len());
+    let core = tag[..end].trim_end_matches('.');
+    Some((core, &tag[core.len()..]))
 }
 
-fn compare_chunks(a: &str, b: &str) -> Ordering {
-    let (mut a_chunks, mut b_chunks) = (chunks(a), chunks(b));
+/// Compares dotted numbers; missing parts count as 0.
+fn compare_dotted(a: &str, b: &str) -> Ordering {
+    let (mut a, mut b) = (a.split('.'), b.split('.'));
     loop {
-        match (a_chunks.next(), b_chunks.next()) {
-            (None, None) => return Ordering::Equal,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(x), Some(y)) => {
-                let ord = if is_digits(x) && is_digits(y) {
-                    compare_numeric(x, y)
-                } else {
-                    x.cmp(y)
-                };
-                if ord != Ordering::Equal {
-                    return ord;
-                }
-            }
+        let (x, y) = (a.next(), b.next());
+        if x.is_none() && y.is_none() {
+            return Ordering::Equal;
+        }
+        match compare_numeric(x.unwrap_or("0"), y.unwrap_or("0")) {
+            Ordering::Equal => {}
+            decided => return decided,
         }
     }
 }
 
-/// Splits into maximal runs of ASCII digits and non-digits.
-fn chunks(s: &str) -> impl Iterator<Item = &str> {
-    let mut rest = s;
-    std::iter::from_fn(move || {
-        let digit = rest.chars().next()?.is_ascii_digit();
-        let end = rest
-            .find(|c: char| c.is_ascii_digit() != digit)
-            .unwrap_or(rest.len());
-        let (chunk, tail) = rest.split_at(end);
-        rest = tail;
-        Some(chunk)
-    })
+/// How a word after the version number places the release.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    /// `-rc1`, before the release itself.
+    Prerelease,
+    /// The end of the tag: the release itself.
+    End,
+    /// `-1` or `b`, after it.
+    Revision,
+}
+
+/// `None` for a word that does not tell, such as `-linux`.
+fn rank(word: Option<&str>) -> Option<Rank> {
+    const PRERELEASE: [&str; 9] = [
+        "alpha", "beta", "canary", "dev", "nightly", "pre", "preview", "rc", "snapshot",
+    ];
+    let Some(word) = word else {
+        return Some(Rank::End);
+    };
+    let letters = word
+        .trim_end_matches(|c: char| c.is_ascii_digit())
+        .to_ascii_lowercase();
+    if PRERELEASE.contains(&letters.as_str()) {
+        Some(Rank::Prerelease)
+    } else if letters.len() <= 1 {
+        Some(Rank::Revision)
+    } else {
+        None
+    }
+}
+
+/// Compares what follows two equal version numbers, word by word.
+fn compare_rest(a: &str, b: &str) -> Option<Ordering> {
+    let (mut a, mut b) = (words(a), words(b));
+    loop {
+        let (x, y) = (a.next(), b.next());
+        if x == y {
+            if x.is_none() {
+                return Some(Ordering::Equal);
+            }
+            continue;
+        }
+        if [x, y].into_iter().flatten().any(is_commit_id) {
+            return None;
+        }
+        let ordering = rank(x)?
+            .cmp(&rank(y)?)
+            .then_with(|| compare_segments(x.unwrap_or_default(), y.unwrap_or_default()));
+        if ordering != Ordering::Equal {
+            return Some(ordering);
+        }
+    }
+}
+
+fn words(s: &str) -> impl Iterator<Item = &str> {
+    s.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+}
+
+/// Whether `word` looks like a git commit id, also as `git describe` writes it.
+fn is_commit_id(word: &str) -> bool {
+    let id = word.strip_prefix('g').unwrap_or(word);
+    id.len() >= 7
+        && id.bytes().all(|b| b.is_ascii_hexdigit())
+        && id.bytes().any(|b| b.is_ascii_digit())
+        && id.bytes().any(|b| b.is_ascii_alphabetic())
 }
 
 /// Non-empty and all ASCII digits.
@@ -180,10 +236,52 @@ mod tests {
     #[test]
     fn versions() {
         assert!(is_newer("v1.10.0", "v1.9.9"));
-        assert_eq!(compare("1.6", "1.6.0"), Equal);
+        assert_eq!(compare("1.6", "1.6.0"), Some(Equal));
         assert!(is_newer("1.0.0", "1.0.0-rc1"));
         assert!(is_newer("2024.10.01", "2024.9.30"));
         assert!(!is_newer("nightly", "nightly"));
+    }
+
+    #[test]
+    fn real_release_tags_are_ordered() {
+        for (old, new) in [
+            ("1.27b", "1.27.1b"), // Zen Browser
+            ("1.27.1b", "1.28b"),
+            ("v2.0.0-beta9", "v2.0.0-beta10"),
+            ("v2.0.0-beta.9", "v2.0.0-beta.10"),
+            ("v2.0.0-alpha3", "v2.0.0-beta1"),
+            ("1.0rc1", "1.0"),
+            ("1.2.3", "1.2.3-1"), // a repackaged build
+            ("1.2.3-9", "1.2.3-10"),
+            ("1.1.1", "1.1.1b"),
+            ("20260203-110809-5046fc22", "20260203-120000-0a1b2c3d"), // WezTerm
+            ("2026-09-30", "2026-10-01"),
+            ("b4321", "b10001"), // llama.cpp
+            ("app@1.9.0", "app@1.10.0"),
+            ("release-1.2", "v1.3"),
+            ("x264-v0.9", "x264-v0.10"),
+        ] {
+            assert!(is_newer(new, old), "{old} -> {new}");
+            assert!(!is_newer(old, new), "{new} -> {old}");
+        }
+    }
+
+    #[test]
+    fn a_tag_without_an_order_is_new_when_it_differs() {
+        for (a, b) in [
+            // RPCS3
+            (
+                "build-ffeb16fe0c2a5f7c1e6a5d9b0b7c3f2e1d4a6b8c",
+                "build-127867be4d1c9f0a3b5e7d2c6f8a1b3d5e7f9a0c",
+            ),
+            ("1.0.0-g1a2b3c4", "1.0.0-g9f8e7d6"),
+            ("stable", "nightly"),
+            ("1.0.0", "1.0.0-linux"),
+        ] {
+            assert_eq!(compare(a, b), None, "{a} vs {b}");
+            assert!(is_newer(a, b) && is_newer(b, a), "{a} vs {b}");
+            assert!(!is_newer(a, a), "{a}");
+        }
     }
 
     #[test]
@@ -200,10 +298,19 @@ mod tests {
             "nightly",
             "2024.10.01",
             "v1.10.0",
+            "1.27b",
+            "1.0.0-linux",
+            "build-ffeb16fe",
+            "1.",
+            "é1-ü",
         ];
         for a in inputs {
             for b in inputs {
-                assert_eq!(compare(a, b), compare(b, a).reverse(), "{a:?} vs {b:?}");
+                assert_eq!(
+                    compare(a, b),
+                    compare(b, a).map(Ordering::reverse),
+                    "{a:?} vs {b:?}"
+                );
             }
         }
     }
@@ -256,6 +363,6 @@ mod tests {
 
     #[test]
     fn build_metadata_does_not_order_versions() {
-        assert_eq!(compare("1.0.0+build", "1.0.0"), Equal);
+        assert_eq!(compare("1.0.0+build", "1.0.0"), Some(Equal));
     }
 }

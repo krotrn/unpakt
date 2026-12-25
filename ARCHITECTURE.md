@@ -215,7 +215,7 @@ it, so rewriting unpakt's own launcher, as a rollback does, changes nothing else
 ## Update and rollback
 
 `Engine::update` asks the source for the latest release and compares it with the
-installed version (GitHub: tags compared by `version.rs`; direct URL: the stored
+installed version (GitHub: tags compared by `version.rs`, and any other tag when they have no order; direct URL: the stored
 marker versus the new one; local files cannot update). If that version is
 already on disk, for example after a rollback, it only switches to it. Otherwise
 it re-runs `inspect` with the app's stored options, then under the lock

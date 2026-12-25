@@ -208,6 +208,8 @@ pub struct Model {
     pub updates: Vec<UpdateInfo>,
     /// The search shown above the installed apps.
     pub found: Option<Found>,
+    /// The inspected plan waiting on the review page.
+    pub review: Option<Box<InstallPlan>>,
     /// What the running search looks for.
     searching: String,
     /// Cancels the running operation.
@@ -308,6 +310,21 @@ impl Model {
         self.inspect_with(input, AddOpts::default())
     }
 
+    /// Starts inspecting a file opened from outside, which replaces the open
+    /// review, and returns the commands to send. The caller checks that nothing
+    /// else is running.
+    pub fn open(&mut self, input: String) -> Vec<Cmd> {
+        let mut cmds = Vec::from_iter(self.end_review());
+        cmds.push(self.inspect(input));
+        cmds
+    }
+
+    /// Ends the open review, if any, and returns the command that deletes what
+    /// was downloaded for it.
+    pub fn end_review(&mut self) -> Option<Cmd> {
+        self.review.take().map(Cmd::Discard)
+    }
+
     /// Inspects the last input again with the same options.
     pub fn inspect_again(&mut self) -> Option<Cmd> {
         let (input, opts) = self.last_inspect.clone()?;
@@ -385,6 +402,9 @@ impl Model {
     pub fn on_event(&mut self, e: &Event) -> Effect {
         self.track_updates(e);
         self.track_search(e);
+        if let Event::Inspected(plan) = e {
+            self.review = Some(plan.clone());
+        }
         if let Event::Progress(progress) = e {
             if let Busy::Working {
                 op,
@@ -1111,6 +1131,31 @@ mod tests {
                 if input == "https://github.com/o/r" && opts.pattern == hit.pattern
         ));
         assert!(m.pick(&hit).is_none(), "one at a time");
+    }
+
+    #[test]
+    fn a_file_opened_during_a_review_replaces_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut m = Model::default();
+        m.inspect("/x/a.tar.gz".into());
+        let plan = tarball_plan(tmp.path());
+        let id = plan.plan.id.clone();
+        assert_eq!(
+            m.on_event(&Event::Inspected(Box::new(plan))),
+            Effect::ShowReview
+        );
+
+        let cmds = m.open("/x/b.tar.gz".into());
+
+        assert!(
+            matches!(
+                &cmds[..],
+                [Cmd::Discard(old), Cmd::Inspect { input, .. }]
+                    if old.plan.id == id && input == "/x/b.tar.gz"
+            ),
+            "{cmds:?}"
+        );
+        assert!(m.review.is_none());
     }
 
     #[test]

@@ -100,6 +100,9 @@ All notable changes to this project are documented here. The format follows
   then on.
 - Opening a file with the desktop app, or starting it again, while its window is
   open no longer leaves a process behind that never exits.
+- A file opened while the desktop app shows an install review replaces that
+  review and deletes what was downloaded for it. Before, the first review came
+  back after installing, with an Install button that did nothing.
 
 ### Security
 

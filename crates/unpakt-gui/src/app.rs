@@ -8,7 +8,6 @@ use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk::{self, gdk, gio, glib};
 use relm4::{Component, ComponentParts, ComponentSender, SimpleComponent, WorkerController};
-use unpakt_core::engine::InstallPlan;
 use unpakt_core::manifest::AppRecord;
 use unpakt_core::search::{SearchHit, is_search};
 
@@ -57,8 +56,6 @@ pub enum Msg {
 pub struct App {
     model: Model,
     worker: WorkerController<EngineWorker>,
-    /// The inspected plan waiting on the review page.
-    plan: Option<Box<InstallPlan>>,
     /// Set once the window may close without asking the model again.
     may_close: Rc<Cell<bool>>,
     /// The installed apps behind the list.
@@ -215,7 +212,6 @@ impl SimpleComponent for App {
         let app = App {
             model: Model::default(),
             worker,
-            plan: None,
             may_close,
             apps: Vec::new(),
             last_update: None,
@@ -259,7 +255,7 @@ impl SimpleComponent for App {
                 self.model.found = None;
                 self.render_found(&sender);
             }
-            Msg::FileChosen(path) => self.inspect(&path.to_string_lossy()),
+            Msg::FileChosen(path) => self.open(&path.to_string_lossy()),
             Msg::BrowseClicked => {
                 let sender = sender.clone();
                 gtk::FileDialog::new().open(
@@ -291,7 +287,7 @@ impl SimpleComponent for App {
                 if self.model.busy != Busy::Idle {
                     return;
                 }
-                if let Some(plan) = self.plan.take() {
+                if let Some(plan) = self.model.review.take() {
                     let cancel = self.model.start(Op::Install);
                     self.worker.emit(Cmd::Install { plan, cancel });
                     self.ui.nav.pop();
@@ -301,7 +297,7 @@ impl SimpleComponent for App {
                 if self.model.busy != Busy::Idle {
                     return;
                 }
-                if let Some(plan) = &self.plan {
+                if let Some(plan) = &self.model.review {
                     let body = compat_findings(plan)
                         .into_iter()
                         .filter(|(blocking, _)| *blocking)
@@ -321,7 +317,7 @@ impl SimpleComponent for App {
                 }
             }
             Msg::RiskyAccepted => {
-                if let Some(plan) = self.plan.as_mut() {
+                if let Some(plan) = self.model.review.as_mut() {
                     plan.opts.allow_risky = true;
                 }
                 sender.input(Msg::Confirm);
@@ -330,7 +326,7 @@ impl SimpleComponent for App {
                 if self.model.busy != Busy::Idle {
                     return;
                 }
-                if let Some(plan) = &self.plan
+                if let Some(plan) = &self.model.review
                     && let ReviewAction::InstallSystemWide { consent, .. } = review_action(plan)
                 {
                     let dialog =
@@ -348,22 +344,18 @@ impl SimpleComponent for App {
                 }
             }
             Msg::NativeAccepted => {
-                if let Some(plan) = self.plan.as_mut() {
+                if let Some(plan) = self.model.review.as_mut() {
                     plan.native_consent = true;
                 }
                 sender.input(Msg::Confirm);
             }
             Msg::InstallForMeOnly => {
                 if let Some(cmd) = self.model.inspect_for_me_only() {
-                    self.discard_plan();
-                    self.ui.nav.pop();
+                    self.close_review();
                     self.worker.emit(cmd);
                 }
             }
-            Msg::CancelReview => {
-                self.discard_plan();
-                self.ui.nav.pop();
-            }
+            Msg::CancelReview => self.close_review(),
             Msg::CancelOp => self.model.cancel_op(),
             Msg::Worker(event) => self.on_event(event, &sender),
             Msg::OpenApp(id) => self.open_detail(&id, &sender),
@@ -397,7 +389,7 @@ impl SimpleComponent for App {
             Msg::NativeUpdateAnswered(yes) => self.model.answer_native(yes),
             Msg::CloseRequested => {
                 if self.model.request_close() {
-                    self.discard_plan();
+                    self.close_review();
                     self.close();
                 }
             }
@@ -407,20 +399,25 @@ impl SimpleComponent for App {
 }
 
 impl App {
-    fn inspect(&mut self, raw: &str) {
+    fn open(&mut self, raw: &str) {
         if self.model.busy != Busy::Idle {
             return;
         }
         let Some(input) = normalize_input(raw) else {
             return;
         };
-        let cmd = self.model.inspect(input);
-        self.worker.emit(cmd);
+        if self.model.review.is_some() {
+            self.ui.nav.pop();
+        }
+        for cmd in self.model.open(input) {
+            self.worker.emit(cmd);
+        }
     }
 
-    fn discard_plan(&mut self) {
-        if let Some(plan) = self.plan.take() {
-            self.worker.emit(Cmd::Discard(plan));
+    fn close_review(&mut self) {
+        if let Some(discard) = self.model.end_review() {
+            self.worker.emit(discard);
+            self.ui.nav.pop();
         }
     }
 
@@ -477,9 +474,6 @@ impl App {
     }
 
     fn on_event(&mut self, event: Event, sender: &ComponentSender<Self>) {
-        if let Event::Inspected(plan) = &event {
-            self.plan = Some(plan.clone());
-        }
         let effect = self.model.on_event(&event);
         if let Some(cmd) = self.model.check_after(&event) {
             self.worker.emit(cmd);
@@ -523,7 +517,7 @@ impl App {
         match effect {
             Effect::None => {}
             Effect::ShowReview => {
-                if let Some(plan) = &self.plan {
+                if let Some(plan) = &self.model.review {
                     self.ui.nav.push(&review::page(plan, sender));
                 }
             }
@@ -539,7 +533,7 @@ impl App {
             Effect::AskNativeUpdate { message } => self.ask_native_update(&message, sender),
             Effect::Toast(text) => self.toast(&text),
             Effect::Close => {
-                self.discard_plan();
+                self.close_review();
                 self.close();
             }
         }

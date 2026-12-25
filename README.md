@@ -108,7 +108,8 @@ curl -fsSL https://raw.githubusercontent.com/krotrn/unpakt/main/get.sh | sh
 ```
 
 It picks the package for your system: the pacman repository on Arch and its
-derivatives, the release `.deb` on Debian 13+ / Ubuntu 24.04+ and theirs, and
+derivatives, the release `.deb` on Debian 13+ / Ubuntu 24.04+ and theirs, the
+release `.rpm` on Fedora and openSUSE (from the first release after 0.4.0), and
 the AppImage (with `unpakt` and `unpakt-gui` commands and a launcher entry, in
 `~/.local`) everywhere else. Without a graphical session, or where the desktop
 app can't run (glibc older than 2.39, musl), it installs only the static
@@ -164,8 +165,9 @@ sudo zypper install --allow-unsigned-rpm "./unpakt-$v-1.x86_64.rpm"     # openSU
 ```
 
 There is no dnf or zypper repository yet: to update, run `unpakt self update` or
-install the newer `.rpm` the same way. `get.sh` installs the AppImage on these
-systems, so use one or the other.
+install the newer `.rpm` the same way. If you already have unpakt as an AppImage
+or a single binary, `get.sh` updates it with the newer AppImage instead. To
+change to the `.rpm`, run `unpakt self uninstall` first; your apps are kept.
 
 ### AppImage (any distribution, GUI and command line)
 

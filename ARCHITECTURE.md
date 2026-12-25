@@ -305,7 +305,7 @@ ask; only `--yes` lets it go on.
   the GTK plugin (pinned by checksum); `AppRun` starts the GUI, or the CLI when
   invoked as `unpakt` or with `cli` as the first argument.
 - `get.sh` is the one-command installer. It picks the pacman repository, the
-  `.deb`, the AppImage or the static CLI binary for the system and checks
+  `.deb`, the `.rpm`, the AppImage or the static CLI binary for the system and checks
   downloads against `SHA256SUMS`. Its tests are in `scripts/tests`.
 - `install.sh` builds a source tree with cargo and installs it into `PREFIX`
   (`/usr/local` by default), keeping a copy of itself in `PREFIX/lib/unpakt` so

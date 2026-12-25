@@ -10,7 +10,9 @@ All notable changes to this project are documented here. The format follows
 
 - An `.rpm` for Fedora and openSUSE Tumbleweed, with the desktop app and the
   command line. `unpakt self update` and `unpakt self uninstall` handle it with
-  `dnf` or `zypper`.
+  `dnf` or `zypper`. `get.sh` installs it on these systems, unless you already
+  have unpakt as an AppImage or a single binary: that is updated with the
+  AppImage, as before.
 
 ### Fixed
 

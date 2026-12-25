@@ -6,7 +6,10 @@
 # With a graphical session:
 #   Arch and derivatives: the unpakt pacman repository.
 #   Debian 13+ / Ubuntu 24.04+ and derivatives: the latest release's .deb.
-#   Other distributions: the latest release's AppImage, with the unpakt and
+#   Fedora, openSUSE and derivatives: the latest release's .rpm, unless you
+#     already have unpakt in ~/.local/bin or /usr/local/bin.
+#   Other distributions, and where the .rpm can't be installed: the latest
+#     release's AppImage, with the unpakt and
 #     unpakt-gui commands and a launcher entry, for your user.
 # Without one, and where the desktop app can't run (glibc older than 2.39,
 #   musl) or can't be installed (no sudo): the static command-line binary, for
@@ -30,7 +33,7 @@ LATEST="https://github.com/$REPO/releases/latest/download"
 ARCH_REPO="https://github.com/$REPO/releases/download/arch-repo"
 OS_RELEASE=${UNPAKT_OS_RELEASE:-/etc/os-release}  # tests point this at fixtures
 GLIBC=${UNPAKT_GLIBC:-}                            # tests set the glibc version
-MIN_GLIBC=2.39                                     # what the .deb and AppImage are built against
+MIN_GLIBC=2.39                                     # what the .deb, .rpm and AppImage are built against
 
 DRY_RUN=0
 GUI=auto
@@ -42,7 +45,7 @@ say() { printf '  %s  %s\n' "$1" "$2"; }
 die() { say "✘" "$*" >&2; exit 1; }
 
 usage() {
-    sed -n '2,25s/^# \{0,1\}//p' "$0" 2>/dev/null || echo "See https://github.com/$REPO#install"
+    sed -n '2,28s/^# \{0,1\}//p' "$0" 2>/dev/null || echo "See https://github.com/$REPO#install"
 }
 
 run() {  # run <command...>: run it, or print it with --dry-run
@@ -131,7 +134,7 @@ glibc_version() {
     fi
 }
 
-desktop_can_run() {  # the .deb and the AppImage need glibc 2.39 or newer
+desktop_can_run() {  # the .deb, the .rpm and the AppImage need glibc 2.39 or newer
     v=$(glibc_version)
     [ -n "$v" ] || return 1
     [ "$(printf '%s\n%s\n' "$MIN_GLIBC" "$v" | sort -V | head -n1)" = "$MIN_GLIBC" ]
@@ -192,6 +195,38 @@ install_deb() {  # the latest release's .deb
     download "$deb" || return 1
     as_root apt-get update
     as_root apt-get install -y "$TMP/$deb"
+}
+
+install_rpm_file() {  # install_rpm_file <family>: the latest release's .rpm
+    need_root || return 1
+    rpm=$(release_asset '^unpakt-.*\.x86_64\.rpm$' unpakt-VERSION-1.x86_64.rpm) || return 1
+    if [ -z "$rpm" ]; then
+        say "!" "The latest release has no .rpm"
+        return 1
+    fi
+    download "$rpm" || return 1
+    case $1 in
+        # The package isn't signed; its checksum was checked instead.
+        suse) as_root zypper --non-interactive install --allow-unsigned-rpm "$TMP/$rpm" ;;
+        *) as_root dnf install -y "$TMP/$rpm" ;;
+    esac
+}
+
+install_rpm() {  # install_rpm <family>: never next to another copy of unpakt
+    if rpm -q unpakt >/dev/null 2>&1; then
+        install_rpm_file "$1" || die "unpakt is already installed as an .rpm, which could not be updated."
+        return
+    fi
+    # These come before /usr/bin on PATH, so they would hide the package.
+    for copy in "$HOME/.local/bin/unpakt" /usr/local/bin/unpakt; do
+        if [ -e "$copy" ]; then
+            say "→" "Using the AppImage, not the .rpm, because $copy exists (to change: unpakt self uninstall, then run this again)"
+            return 1
+        fi
+    done
+    install_rpm_file "$1" && return
+    say "→" "Could not install the .rpm; installing the AppImage instead"
+    return 1
 }
 
 prefix() {  # where the AppImage and the command line go: per user, or /usr/local as root
@@ -370,6 +405,7 @@ main() {
         case $distro in
             arch) install_arch ;;
             debian) install_deb ;;
+            fedora | suse) install_rpm "$distro" || { install_appimage && install_completions; } ;;
             *) install_appimage && install_completions ;;
         esac || {
             say "→" "Could not install the desktop app; installing the command line instead"

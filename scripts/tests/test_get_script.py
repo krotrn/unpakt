@@ -41,8 +41,23 @@ class GetScriptTests(unittest.TestCase):
             self.assertIn("download and verify unpakt_VERSION-1_amd64.deb", commands)
             self.assertEqual(commands[-1], "sudo apt-get install -y /unpakt_VERSION-1_amd64.deb")
 
+    def test_fedora_and_opensuse_use_the_release_rpm(self):
+        for os_release, install in (
+            ("ID=fedora\n", "dnf install -y"),
+            ('ID=opensuse-tumbleweed\nID_LIKE="opensuse suse"\n', "zypper --non-interactive install --allow-unsigned-rpm"),
+        ):
+            with self.subTest(os_release):
+                commands = self.dry_run(os_release, display=True)
+                self.assertEqual(
+                    commands,
+                    [
+                        "download and verify unpakt-VERSION-1.x86_64.rpm",
+                        f"sudo {install} /unpakt-VERSION-1.x86_64.rpm",
+                    ],
+                )
+
     def test_other_distributions_get_the_appimage_for_the_user(self):
-        commands = self.dry_run("ID=fedora\n", display=True)
+        commands = self.dry_run("ID=void\n", display=True)
         self.assertIn("download and verify unpakt-VERSION-x86_64.AppImage", commands)
         self.assertIn("ln -sf /home/u/.local/lib/unpakt/unpakt.AppImage /home/u/.local/bin/unpakt", commands)
         self.assertIn("write /home/u/.local/share/applications/io.github.krotrn.Unpakt.desktop", commands)
@@ -56,7 +71,7 @@ class GetScriptTests(unittest.TestCase):
 
     def test_appimage_and_cli_routes_write_completions_for_the_user(self):
         for args, display in (((), False), (("--gui",), True)):
-            commands = self.dry_run("ID=fedora\n", *args, display=display)
+            commands = self.dry_run("ID=void\n", *args, display=display)
             self.assertIn("write /home/u/.local/share/bash-completion/completions/unpakt", commands)
             self.assertIn("write /home/u/.config/fish/completions/unpakt.fish", commands)
         # The packages ship their own.
@@ -147,6 +162,97 @@ class GetScriptTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn("install sudo", result.stderr)
                 self.assertFalse(installed)
+
+    def run_on_fedora(self, *, has_rpm=True, sudo=True, dnf_works=True, packaged=False, existing=None):
+        """Really run get.sh on a stub Fedora: the result, what dnf was told, and the user's own copy."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tools, home, release = root / "tools", root / "home", root / "release"
+            for d in (tools, home / ".local/bin", release):
+                d.mkdir(parents=True)
+            for tool in (
+                "awk cat chmod cp dirname grep head install ln mkdir mktemp mv rm sh sha256sum sort".split()
+            ):
+                (tools / tool).symlink_to(shutil.which(tool))
+            log = root / "dnf.log"
+            stubs = {
+                "id": "echo 1000",
+                "uname": "case $1 in -s) echo Linux ;; *) echo x86_64 ;; esac",
+                "curl": f'cp "{release}/${{2##*/}}" "$4"',  # curl -fsSL <url> -o <file>
+                "rpm": f"exit {0 if packaged else 1}",
+                "dnf": f'echo "$1 $2 ${{3##*/}}" >> "{log}"; exit {0 if dnf_works else 1}',
+            }
+            if sudo:
+                stubs["sudo"] = 'exec "$@"'
+            for name, body in stubs.items():
+                (tools / name).write_text(f"#!/bin/sh\n{body}\n")
+                (tools / name).chmod(0o755)
+            assets = ["unpakt-9.9.9-x86_64-linux-musl", "unpakt-9.9.9-x86_64.AppImage"]
+            if has_rpm:
+                assets.append("unpakt-9.9.9-1.x86_64.rpm")
+            sums = ""
+            for asset in assets:
+                (release / asset).write_text(f"#!/bin/sh\necho {asset}\n")
+                sums += f"{hashlib.sha256((release / asset).read_bytes()).hexdigest()}  {asset}\n"
+            (release / "SHA256SUMS").write_text(sums)
+            (root / "os-release").write_text("ID=fedora\n")
+            command = home / ".local/bin/unpakt"
+            if existing == "binary":
+                command.write_text("old")
+            elif existing == "appimage":
+                image = home / ".local/lib/unpakt/unpakt.AppImage"
+                image.parent.mkdir(parents=True)
+                image.write_text("old")
+                command.symlink_to(image)
+            env = {
+                "PATH": str(tools),
+                "HOME": str(home),
+                "WAYLAND_DISPLAY": "wayland-0",
+                "UNPAKT_OS_RELEASE": str(root / "os-release"),
+                "UNPAKT_GLIBC": "2.41",
+            }
+            result = subprocess.run(
+                [str(tools / "sh"), str(GET)], env=env, capture_output=True, text=True, check=False
+            )
+            own = command.read_text().split()[-1] if command.exists() else None
+            return result, log.read_text().splitlines() if log.exists() else [], own
+
+    RPM = "install -y unpakt-9.9.9-1.x86_64.rpm"
+    APPIMAGE = "unpakt-9.9.9-x86_64.AppImage"
+
+    def test_the_rpm_is_installed_without_a_second_copy(self):
+        for packaged in (False, True):
+            with self.subTest(packaged=packaged):
+                result, dnf, own = self.run_on_fedora(packaged=packaged)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual((dnf, own), ([self.RPM], None))
+
+    def test_without_a_usable_rpm_the_appimage_is_installed(self):
+        for case, tried in (
+            ({"has_rpm": False}, []),
+            ({"sudo": False}, []),
+            ({"dnf_works": False}, [self.RPM]),
+        ):
+            with self.subTest(case):
+                result, dnf, own = self.run_on_fedora(**case)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual((dnf, own), (tried, self.APPIMAGE))
+                self.assertIn("Could not install the .rpm; installing the AppImage instead", result.stdout)
+
+    def test_a_copy_of_the_user_is_updated_instead_of_adding_the_rpm(self):
+        for existing in ("appimage", "binary"):
+            with self.subTest(existing):
+                result, dnf, own = self.run_on_fedora(existing=existing)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual((dnf, own), ([], self.APPIMAGE))
+
+    def test_an_installed_rpm_that_cannot_be_updated_gets_no_second_copy(self):
+        for case in ({"has_rpm": False}, {"sudo": False}, {"dnf_works": False}):
+            with self.subTest(case):
+                result, _, own = self.run_on_fedora(packaged=True, **case)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("already installed", result.stderr)
+                self.assertIsNone(own)
 
     def test_unknown_option_fails(self):
         result = subprocess.run(["sh", str(GET), "--bogus"], capture_output=True, text=True, check=False)

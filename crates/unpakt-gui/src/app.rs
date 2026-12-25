@@ -10,10 +10,11 @@ use relm4::{Component, ComponentParts, ComponentSender, SimpleComponent, WorkerC
 use unpakt_core::manifest::AppRecord;
 use unpakt_core::search::{SearchHit, is_search};
 
-use crate::apps::{self, BusyArea, Detail};
+use crate::apps::{self, AppList, BusyArea, Detail};
 use crate::review;
 use crate::state::{
     Busy, Effect, Model, ReviewAction, app_rows, compat_findings, normalize_input, review_action,
+    row_to_focus,
 };
 use crate::worker::{Cmd, EngineWorker, Event, Op};
 
@@ -62,6 +63,10 @@ pub struct App {
     may_close: Rc<Cell<bool>>,
     /// The installed apps behind the list.
     apps: Vec<AppRecord>,
+    /// The list that shows them, once they are known.
+    list: Option<AppList>,
+    /// The widget that lost the focus when the running operation disabled it.
+    unfocused: Option<gtk::Widget>,
     /// The app of the last update started, for accepting its risks.
     last_update: Option<String>,
     /// The detail page on top of the list, if one is open.
@@ -81,6 +86,7 @@ struct Ui {
     browse: gtk::Button,
     found_slot: gtk::Box,
     list_slot: gtk::Box,
+    scroll: gtk::ScrolledWindow,
     busy: BusyArea,
 }
 
@@ -226,6 +232,8 @@ impl SimpleComponent for App {
             worker,
             may_close,
             apps: Vec::new(),
+            list: None,
+            unfocused: None,
             last_update: None,
             detail: None,
             waiting_toast: None,
@@ -238,6 +246,7 @@ impl SimpleComponent for App {
                 browse,
                 found_slot,
                 list_slot,
+                scroll,
                 busy,
             },
         };
@@ -369,7 +378,11 @@ impl SimpleComponent for App {
             Msg::CancelOp => self.model.cancel_op(),
             Msg::Worker(event) => self.on_event(event, &sender),
             Msg::OpenApp(id) => self.open_detail(&id, &sender),
-            Msg::DetailClosed => self.detail = None,
+            Msg::DetailClosed => {
+                if let (Some(detail), Some(list)) = (self.detail.take(), &self.list) {
+                    self.focus_in_place(|| list.focus_app(&detail.id));
+                }
+            }
             Msg::UpdateApp(id) => self.start_update(id, false),
             Msg::UpdateAnyway => {
                 if let Some(id) = self.last_update.clone() {
@@ -510,17 +523,39 @@ impl App {
 
     /// Redraws the list and the open detail page from the current data.
     fn render_apps(&mut self, sender: &ComponentSender<Self>) {
-        while let Some(child) = self.ui.list_slot.first_child() {
-            self.ui.list_slot.remove(&child);
-        }
         let rows = app_rows(&self.apps, &self.model.updates);
-        self.ui.list_slot.append(&apps::list(&rows, sender));
+        if self.list.as_ref().is_none_or(|list| list.rows != rows) {
+            self.replace_list(AppList::new(rows, sender));
+        }
         if let Some(detail) = &self.detail {
             match self.apps.iter().find(|a| a.id == detail.id) {
                 Some(app) => detail.refresh(app, self.model.has_update(&detail.id)),
                 None => self.leave_detail(),
             }
         }
+    }
+
+    /// Runs `grab`, which focuses a row, without moving the list: GTK scrolls to
+    /// a new row before it knows where that row is.
+    fn focus_in_place(&self, grab: impl FnOnce()) {
+        let position = self.ui.scroll.vadjustment();
+        let value = position.value();
+        grab();
+        position.set_value(value);
+    }
+
+    fn replace_list(&mut self, new: AppList) {
+        self.ui.list_slot.append(&new.root);
+        if let Some(old) = &self.list {
+            let focus = old
+                .focused()
+                .and_then(|index| row_to_focus(&old.rows, &new.rows, index));
+            self.ui.list_slot.remove(&old.root);
+            if let Some(index) = focus {
+                self.focus_in_place(|| new.focus(index));
+            }
+        }
+        self.list = Some(new);
     }
 
     fn toast(&self, text: &str) {
@@ -679,7 +714,42 @@ impl App {
     }
 
     /// Shows the model's busy state: progress area and input sensitivity.
-    fn refresh(&self) {
+    fn refresh(&mut self) {
+        let focus = self.focus();
+        self.show_busy();
+        if self.model.busy != Busy::Idle {
+            if focus.is_some() && self.focus().is_none() {
+                self.unfocused = focus;
+                if let Some(detail) = &self.detail {
+                    detail.park_focus();
+                }
+            }
+        } else if !self.model.is_asking() {
+            self.restore_focus();
+        }
+    }
+
+    fn focus(&self) -> Option<gtk::Widget> {
+        gtk::prelude::GtkWindowExt::focus(&self.ui.window)
+    }
+
+    /// Gives the focus back to the widget that lost it to an operation, unless
+    /// the user has moved it since.
+    fn restore_focus(&mut self) {
+        let Some(widget) = self.unfocused.take() else {
+            return;
+        };
+        let parked = self.detail.as_ref().is_some_and(Detail::is_focus_parked);
+        let page = self.ui.nav.visible_page();
+        if (parked || self.focus().is_none())
+            && widget.is_sensitive()
+            && page.is_some_and(|page| widget.is_ancestor(&page))
+        {
+            widget.grab_focus();
+        }
+    }
+
+    fn show_busy(&self) {
         let ui = &self.ui;
         let idle = self.model.busy == Busy::Idle;
         ui.entry.set_sensitive(idle);

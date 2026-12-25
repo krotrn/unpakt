@@ -171,6 +171,14 @@ pub fn app_rows(apps: &[AppRecord], updates: &[UpdateInfo]) -> Vec<AppRow> {
     rows
 }
 
+/// The row that gets the focus when `new` takes the place of `old`, whose row at
+/// `focused` had it: the same app, or its neighbour when that app is gone.
+pub fn row_to_focus(old: &[AppRow], new: &[AppRow], focused: usize) -> Option<usize> {
+    let id = &old.get(focused)?.id;
+    let same = new.iter().position(|row| row.id == *id);
+    same.or_else(|| new.len().checked_sub(1).map(|last| focused.min(last)))
+}
+
 /// What the engine is doing right now, for the progress view.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum Busy {
@@ -345,7 +353,7 @@ impl Model {
         }
         let mut inputs = VecDeque::from(inputs);
         if self.idle()
-            && self.dialogs == 0
+            && !self.is_asking()
             && let Some(first) = inputs.pop_front()
         {
             self.waiting.retain(|input| *input != first);
@@ -370,7 +378,7 @@ impl Model {
 
     /// Starts on the next waiting file once nothing else needs the user.
     pub fn open_next(&mut self) -> Option<Cmd> {
-        if !self.idle() || self.dialogs > 0 || self.review.is_some() {
+        if !self.idle() || self.is_asking() || self.review.is_some() {
             return None;
         }
         let input = self.waiting.pop_front()?;
@@ -392,6 +400,11 @@ impl Model {
 
     pub fn dialog_opened(&mut self) {
         self.dialogs += 1;
+    }
+
+    /// Whether a dialog waits for an answer.
+    pub fn is_asking(&self) -> bool {
+        self.dialogs > 0
     }
 
     pub fn dialog_answered(&mut self) {
@@ -1215,6 +1228,20 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn the_focus_follows_the_app_when_the_list_changes() {
+        let rows = |ids: &[&str]| {
+            let apps: Vec<_> = ids.iter().map(|id| app(id, id, "1.0")).collect();
+            app_rows(&apps, &[])
+        };
+        let old = rows(&["b", "c", "d"]);
+        assert_eq!(row_to_focus(&old, &rows(&["a", "b", "c", "d"]), 1), Some(2));
+        assert_eq!(row_to_focus(&old, &rows(&["c", "d"]), 1), Some(0));
+        assert_eq!(row_to_focus(&old, &rows(&["b", "d"]), 1), Some(1), "gone");
+        assert_eq!(row_to_focus(&old, &rows(&["b", "c"]), 2), Some(1), "last");
+        assert_eq!(row_to_focus(&old, &[], 0), None);
     }
 
     #[test]

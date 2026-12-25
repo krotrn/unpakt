@@ -66,36 +66,76 @@ impl BusyArea {
     }
 }
 
-/// The list group, or a status page when nothing is installed.
-pub fn list(rows: &[AppRow], sender: &ComponentSender<App>) -> gtk::Widget {
-    if rows.is_empty() {
-        let status = adw::StatusPage::builder()
-            .title("No applications installed yet")
-            .icon_name("application-x-executable-symbolic")
-            .build();
-        return status.upcast();
-    }
-    let group = adw::PreferencesGroup::builder()
-        .title("Installed applications")
-        .build();
-    for row in rows {
-        let item = adw::ActionRow::new();
-        item.set_use_markup(false);
-        item.set_title(&row.name);
-        item.set_subtitle(&format!("{} · {}", row.version, row.format));
-        item.set_activatable(true);
-        if row.update.is_some() {
-            item.add_suffix(&update_pill());
+/// The installed apps, or a status page when nothing is installed.
+pub struct AppList {
+    pub root: gtk::Widget,
+    pub rows: Vec<AppRow>,
+    /// The widgets of `rows`, in the same order.
+    items: Vec<adw::ActionRow>,
+}
+
+impl AppList {
+    pub fn new(rows: Vec<AppRow>, sender: &ComponentSender<App>) -> Self {
+        if rows.is_empty() {
+            let status = adw::StatusPage::builder()
+                .title("No applications installed yet")
+                .icon_name("application-x-executable-symbolic")
+                .build();
+            return AppList {
+                root: status.upcast(),
+                rows,
+                items: Vec::new(),
+            };
         }
-        item.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-        let id = row.id.clone();
-        item.connect_activated({
-            let sender = sender.clone();
-            move |_| sender.input(Msg::OpenApp(id.clone()))
-        });
-        group.add(&item);
+        let group = adw::PreferencesGroup::builder()
+            .title("Installed applications")
+            .build();
+        let items: Vec<_> = rows.iter().map(|row| item(row, sender)).collect();
+        for item in &items {
+            group.add(item);
+        }
+        AppList {
+            root: group.upcast(),
+            rows,
+            items,
+        }
     }
-    group.upcast()
+
+    /// The index of the row that has the focus.
+    pub fn focused(&self) -> Option<usize> {
+        self.items.iter().position(|item| item.is_focus())
+    }
+
+    pub fn focus(&self, index: usize) {
+        if let Some(item) = self.items.get(index) {
+            item.grab_focus();
+        }
+    }
+
+    /// Focuses the row of the app `id`, if it is listed.
+    pub fn focus_app(&self, id: &str) {
+        if let Some(index) = self.rows.iter().position(|row| row.id == id) {
+            self.focus(index);
+        }
+    }
+}
+
+fn item(row: &AppRow, sender: &ComponentSender<App>) -> adw::ActionRow {
+    let item = adw::ActionRow::new();
+    item.set_use_markup(false);
+    item.set_title(&row.name);
+    item.set_subtitle(&format!("{} · {}", row.version, row.format));
+    item.set_activatable(true);
+    if row.update.is_some() {
+        item.add_suffix(&update_pill());
+    }
+    item.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    let id = row.id.clone();
+    item.connect_activated({
+        let sender = sender.clone();
+        move |_| sender.input(Msg::OpenApp(id.clone()))
+    });
+    item
 }
 
 /// The apps a search found, each opening its review page.
@@ -257,6 +297,16 @@ impl Detail {
     pub fn refresh(&self, app: &AppRecord, has_update: bool) {
         self.version.set_subtitle(&app.current);
         self.set_update_known(has_update);
+    }
+
+    /// Puts the focus on something that stays usable while an operation runs,
+    /// so that the keys for going back work.
+    pub fn park_focus(&self) {
+        self.version.grab_focus();
+    }
+
+    pub fn is_focus_parked(&self) -> bool {
+        self.version.is_focus()
     }
 
     /// The buttons are usable only while no operation runs.

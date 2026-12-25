@@ -1266,3 +1266,67 @@ fn native_update_refreshes_the_package_name() {
         Some("hello")
     );
 }
+
+#[test]
+fn a_newer_package_file_replaces_a_system_wide_app() {
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let pk = hello_fake();
+    let mut engine = native_engine(root.path(), &pk);
+    let one = hello_deb_at(src.path(), "1.0", None);
+    let plan = native_plan(&engine, &one, true);
+    let id = engine.install(plan).unwrap().id;
+
+    // Only for this user, it would be a second copy of the same app.
+    let two = hello_deb_at(src.path(), "2.0", None);
+    let extract = AddOpts {
+        extract: true,
+        allow_risky: true,
+        ..AddOpts::default()
+    };
+    let plan = engine.inspect(two.to_str().unwrap(), extract).unwrap();
+    let err = engine.install(plan).unwrap_err();
+    assert!(
+        matches!(&err, Error::Conflict(m) if m.contains("remove it first")),
+        "{err:?}"
+    );
+
+    pk.0.lock().unwrap().next_install = PkPackage::parse("hello;2.0;amd64;local");
+    let plan = native_plan(&engine, &two, true);
+    assert_eq!(
+        plan.replaces_text().as_deref(),
+        Some("1.0"),
+        "no rollback here"
+    );
+    let app = engine.install(plan).unwrap();
+    assert_eq!((app.id, app.current.as_str()), (id, "2.0"));
+    assert_eq!(engine.list().unwrap().len(), 1);
+    assert_eq!(installs(&pk), 2);
+    assert_eq!(journals(engine.layout()), 0);
+}
+
+#[test]
+fn a_package_installed_for_one_user_stays_that_way_when_replaced() {
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let pk = hello_fake();
+    let mut engine = native_engine(root.path(), &pk);
+    let extract = AddOpts {
+        extract: true,
+        allow_risky: true,
+        ..AddOpts::default()
+    };
+    let one = hello_deb_at(src.path(), "1.0", None);
+    let plan = engine.inspect(one.to_str().unwrap(), extract).unwrap();
+    engine.install(plan).unwrap();
+
+    let two = hello_deb_at(src.path(), "2.0", None);
+    let opts = AddOpts {
+        allow_risky: true,
+        ..AddOpts::default()
+    };
+    let plan = engine.inspect(two.to_str().unwrap(), opts).unwrap();
+    assert_eq!(plan.route(), Some(Route::Extract));
+    assert_eq!(engine.install(plan).unwrap().current, "2.0");
+    assert_eq!(installs(&pk), 0);
+}

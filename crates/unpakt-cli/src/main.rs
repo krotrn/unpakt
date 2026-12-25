@@ -14,7 +14,9 @@ use output::clean_lines;
 use tracing_subscriber::EnvFilter;
 use unpakt_core::Error;
 use unpakt_core::cancel::Cancel;
-use unpakt_core::engine::{AddOpts, Engine, NATIVE_BACKEND, NativeConsent, Route, UpdateOpts};
+use unpakt_core::engine::{
+    AddOpts, Engine, NATIVE_BACKEND, NativeConsent, Route, UpdateOpts, no_update_source,
+};
 use unpakt_core::model::{FormatKind, SourceKind};
 use unpakt_core::progress::Progress;
 use unpakt_core::search::{SearchHit, is_search};
@@ -356,10 +358,7 @@ fn run(command: Command) -> Result<()> {
                     Some(id) => {
                         let app = engine.get(id)?.0;
                         if app.source.kind == SourceKind::LocalFile {
-                            return Err(Error::Unsupported(format!(
-                                "{id} was installed from a local file and has no update source"
-                            ))
-                            .into());
+                            return Err(no_update_source(id).into());
                         }
                         1
                     }

@@ -1466,3 +1466,37 @@ fn releases_whose_tags_are_not_plain_versions_are_offered() {
         assert_eq!(engine.rollback(&id).unwrap(), old);
     }
 }
+
+/// Its files and those of a repository are not mixed.
+#[test]
+fn a_repository_does_not_replace_an_app_installed_from_a_file() {
+    let forge = MockForge::start();
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = engine(root.path(), &forge);
+    publish(&forge, src.path(), "1.0.0");
+    let file = src.path().join("Unpakt-Fixture-Upd-1.0.0.AppImage");
+    let file = file.to_str().unwrap();
+    let plan = engine.inspect(file, AddOpts::default()).unwrap();
+    let id = engine.install(plan).unwrap().id;
+
+    publish(&forge, src.path(), "2.0.0");
+    let plan = engine.inspect(REPO, AddOpts::default()).unwrap();
+    assert_eq!(plan.replaces, None);
+    let err = engine.install(plan).unwrap_err();
+    assert!(
+        matches!(&err, Error::Conflict(m) if m.contains("remove it first")),
+        "{err:?}"
+    );
+
+    // Nor the other way round, which would end the updates.
+    engine.remove(&id).unwrap();
+    install_latest(&mut engine);
+    let plan = engine.inspect(file, AddOpts::default()).unwrap();
+    assert_eq!(plan.replaces, None);
+    let err = engine.install(plan).unwrap_err();
+    assert!(
+        matches!(&err, Error::Conflict(m) if m.contains("unpakt update")),
+        "{err:?}"
+    );
+}

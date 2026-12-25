@@ -94,10 +94,7 @@ All notable changes to this project are documented here. The format follows
   instead of after 30 minutes.
 - An app installed from a local file can be updated: `unpakt add` with the newer
   file, or opening it in the app, installs the new version next to the old one and
-  keeps the command and launcher choices, and `rollback` goes back. Adding the
-  GitHub repository or download link of such an app does the same, or only changes
-  where updates come from when there is nothing newer, and `update` works from
-  then on.
+  keeps the command and launcher choices, and `rollback` goes back.
 - Opening a file with the desktop app, or starting it again, while its window is
   open no longer leaves a process behind that never exits.
 - A file opened while the desktop app shows an install review replaces that

@@ -219,13 +219,20 @@ it, so rewriting unpakt's own launcher, as a rollback does, changes nothing else
 
 `Engine::update` asks the source for the latest release and compares it with the
 installed version (GitHub: tags compared by `version.rs`, and any other tag when they have no order; direct URL: the stored
-marker versus the new one; local files cannot update). If that version is
+marker versus the new one; local files have no updates). If that version is
 already on disk, for example after a rollback, it only switches to it. Otherwise
 it re-runs `inspect` with the app's stored options, then under the lock
 (`lock_unchanged` fails with a conflict if the app changed meanwhile) installs
 the new version next to the old one, swaps `current`, re-integrates, prunes
 versions beyond `KEEP_VERSIONS` (3), and commits. A failure leaves the old
 version exactly as it was.
+
+`Engine::install` takes the same path (`install_version`) when the app is there
+already but came from a local file: nothing else could update it. `inspect` sets
+`InstallPlan::replaces` to the version in use and fills in the choices made for the
+app earlier. A file with the version of one still on disk gets a content hash in
+its label. Versions of one app can then differ in format, which `format:<label>`
+keeps for a rollback.
 
 `Engine::rollback` points `current` at the next older version (`activate`) and
 re-integrates with the launcher that version came with, because the arguments of

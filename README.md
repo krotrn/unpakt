@@ -299,7 +299,8 @@ unpakt remove <id>       # remove the app and its files
 `update` keeps the format an app was installed in: an app installed from a
 `.deb` is updated from a `.deb`, even when the release also has an AppImage.
 `unpakt update` also takes `--allow-risky`. Apps installed from a local file have no update source, so `update` skips
-them. Check the installation:
+them. To update one, `unpakt add` the newer file; the version before it stays for
+`rollback`. Check the installation:
 
 ```sh
 unpakt doctor
@@ -542,7 +543,7 @@ same version is installed as `<version>+<content hash>`. When the source cannot
 be asked (no network, or the link is gone), `update` reports the app as `check
 failed`, updates the others and exits with status 1. System-wide apps are
 updated only when the package version is newer. Apps installed from a local file
-cannot be updated.
+are updated by adding the newer file.
 
 ## Compared with other tools
 

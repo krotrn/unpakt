@@ -245,6 +245,49 @@ fn update_of_local_file_app_is_reported_not_attempted() {
 }
 
 #[test]
+fn adding_a_newer_file_updates_an_app_from_a_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tempfile::tempdir().unwrap();
+    let add = |version: &str| {
+        let path = src.path().join(format!("lamp-{version}.tar.gz"));
+        let script = format!("#!/bin/sh\necho {version}\n");
+        let bytes = gz_tar(&[("lamp/lamp", script.as_bytes(), 0o755)]);
+        std::fs::write(&path, bytes).unwrap();
+        run(tmp.path(), &["add", "--yes", path.to_str().unwrap()])
+    };
+    let first = add("1.0");
+    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    assert!(!stdout(&first).contains("replaces:"), "{}", stdout(&first));
+
+    // The same version again would change nothing.
+    let again = add("1.0");
+    assert_eq!(again.status.code(), Some(1));
+    assert!(
+        stderr(&again).contains("remove it first"),
+        "{}",
+        stderr(&again)
+    );
+    let update = run(tmp.path(), &["update", "lamp"]);
+    assert!(
+        stderr(&update).contains("add the newer file"),
+        "{}",
+        stderr(&update)
+    );
+
+    let second = add("2.0");
+    assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
+    assert!(
+        stdout(&second).contains("replaces: 1.0, which is kept"),
+        "{}",
+        stdout(&second)
+    );
+    assert!(installed(tmp.path()).contains("2.0"));
+    let back = run(tmp.path(), &["rollback", "lamp"]);
+    assert_eq!(back.status.code(), Some(0), "{}", stderr(&back));
+    assert!(installed(tmp.path()).contains("1.0"));
+}
+
+#[test]
 fn add_accepts_a_pattern_and_validates_it() {
     let tmp = tempfile::tempdir().unwrap();
     let tarball = fixture_tarball(tmp.path());

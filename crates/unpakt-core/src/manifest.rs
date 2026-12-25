@@ -217,6 +217,24 @@ pub(crate) fn launcher_option(label: &str) -> String {
     format!("launcher:{label}")
 }
 
+/// The option that keeps the format of the version `label`, for an app whose
+/// versions have different ones.
+pub(crate) fn format_option(label: &str) -> String {
+    format!("format:{label}")
+}
+
+/// What an install changes besides the app, its new version and its files.
+#[derive(Default)]
+pub(crate) struct Changes<'a> {
+    pub options: &'a [(&'a str, &'a str)],
+    /// Options to drop before `options` are stored.
+    pub forget: &'a [&'a str],
+    /// Labels of the versions to drop.
+    pub prune: &'a [&'a str],
+    /// Take the commands among the files away from other apps.
+    pub take_commands: bool,
+}
+
 impl Manifest {
     pub fn open(path: &Path) -> Result<Manifest> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -280,6 +298,26 @@ impl Manifest {
         options: &[(&str, &str)],
         prune: &[&str],
     ) -> Result<()> {
+        self.commit_changes(
+            app,
+            ver,
+            files,
+            &Changes {
+                options,
+                prune,
+                ..Changes::default()
+            },
+        )
+    }
+
+    /// Like `commit_install`, with `changes` in the same transaction.
+    pub(crate) fn commit_changes(
+        &mut self,
+        app: &AppRecord,
+        ver: &VersionRecord,
+        files: &[FileRecord],
+        changes: &Changes,
+    ) -> Result<()> {
         let ts = now();
         let tx = self.conn.transaction()?;
         let is_new: bool = tx.query_row(
@@ -332,26 +370,32 @@ impl Manifest {
             ],
         )?;
         // An update records what it already had, even when that now belongs to
-        // another app, so only a new app takes anything over.
-        if is_new {
+        // another app, so it takes nothing over unless it asks to.
+        if is_new || changes.take_commands {
             take_commands(&tx, &app.id, files)?;
         }
         replace_files(&tx, &app.id, files)?;
-        for (key, value) in options {
+        for key in changes.forget {
+            tx.execute(
+                "DELETE FROM options WHERE app_id = ?1 AND key = ?2",
+                params![app.id, key],
+            )?;
+        }
+        for (key, value) in changes.options {
             tx.execute(
                 "INSERT INTO options (app_id, key, value) VALUES (?1, ?2, ?3) \
                  ON CONFLICT(app_id, key) DO UPDATE SET value = excluded.value",
                 params![app.id, key, value],
             )?;
         }
-        for label in prune {
+        for label in changes.prune {
             tx.execute(
                 "DELETE FROM versions WHERE app_id = ?1 AND label = ?2",
                 params![app.id, label],
             )?;
             tx.execute(
-                "DELETE FROM options WHERE app_id = ?1 AND key = ?2",
-                params![app.id, launcher_option(label)],
+                "DELETE FROM options WHERE app_id = ?1 AND key IN (?2, ?3)",
+                params![app.id, launcher_option(label), format_option(label)],
             )?;
         }
         tx.commit()?;
@@ -495,8 +539,10 @@ impl Manifest {
             return Err(Error::NotFound(format!("{id} {label}")));
         }
         tx.execute(
-            "UPDATE apps SET current = ?2, updated_at = ?3 WHERE id = ?1",
-            params![id, label, now()],
+            "UPDATE apps SET current = ?2, updated_at = ?3, format = COALESCE( \
+                 (SELECT value FROM options WHERE app_id = ?1 AND key = ?4), format) \
+             WHERE id = ?1",
+            params![id, label, now(), format_option(label)],
         )?;
         replace_files(&tx, id, files)?;
         tx.commit()?;
@@ -519,6 +565,21 @@ impl Manifest {
         if n == 0 {
             return Err(Error::NotFound(id.to_string()));
         }
+        Ok(())
+    }
+
+    /// Makes `labels` the newest versions of `id`, the last one the newest.
+    pub(crate) fn reorder(&mut self, id: &str, labels: &[&str]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for label in labels {
+            tx.execute(
+                "UPDATE versions SET seq = \
+                     (SELECT MAX(seq) + 1 FROM versions WHERE app_id = ?1) \
+                 WHERE app_id = ?1 AND label = ?2",
+                params![id, label],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 

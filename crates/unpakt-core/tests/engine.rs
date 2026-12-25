@@ -11,6 +11,8 @@ use unpakt_core::cancel::Cancel;
 use unpakt_core::engine::{AddOpts, Engine};
 use unpakt_core::host::Host;
 use unpakt_core::http::Http;
+use unpakt_core::manifest::AppRecord;
+use unpakt_core::model::FormatKind;
 use unpakt_core::progress::{Progress, ProgressFn};
 use unpakt_core::{Error, Layout};
 
@@ -324,7 +326,7 @@ fn second_add_same_id_conflicts() {
         .unwrap();
     let err = engine.install(plan).unwrap_err();
     assert!(
-        matches!(&err, Error::Conflict(m) if m.contains("unpakt update unpakt-fixture-tool")),
+        matches!(&err, Error::Conflict(m) if m.contains("remove it first")),
         "{err:?}"
     );
     assert_eq!(tree_snapshot(root.path()), after_first);
@@ -1364,4 +1366,297 @@ fn doctor_reports_a_program_that_cannot_run() {
     std::fs::rename(bin.join("unpakt-fixture-tool"), bin.join("real")).unwrap();
     std::os::unix::fs::symlink("real", bin.join("unpakt-fixture-tool")).unwrap();
     assert!(check_of(&engine, &id).ok);
+}
+
+/// `beacon-<version>.tar.gz` holding `beacon` and the program `extra`.
+fn beacon(dir: &Path, version: &str, extra: &str) -> PathBuf {
+    let elf = format!("\x7fELF-beacon-{version}");
+    build_tarball(
+        dir,
+        &format!("beacon-{version}.tar.gz"),
+        Comp::Gz,
+        &[
+            E::File("beacon/beacon", elf.as_bytes(), 0o755),
+            E::File(&format!("beacon/{extra}"), b"\x7fELF-extra", 0o755),
+        ],
+    )
+}
+
+fn add(engine: &mut Engine, input: &Path, opts: AddOpts) -> unpakt_core::Result<AppRecord> {
+    let plan = engine.inspect(input.to_str().unwrap(), opts)?;
+    engine.install(plan)
+}
+
+#[test]
+fn a_newer_local_file_replaces_the_installed_one() {
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = engine(root.path());
+    let bin = engine.layout().bin.clone();
+    let running = |command: &str| std::fs::read(bin.join(command)).unwrap();
+
+    let one = beacon(src.path(), "1.0", "tool");
+    let named = AddOpts {
+        command: Some("bc".into()),
+        desktop: Some(true),
+        ..AddOpts::default()
+    };
+    let plan = engine.inspect(one.to_str().unwrap(), named).unwrap();
+    assert_eq!(plan.replaces, None);
+    let id = engine.install(plan).unwrap().id;
+
+    let two = beacon(src.path(), "2.0", "tool");
+    let plan = engine
+        .inspect(two.to_str().unwrap(), AddOpts::default())
+        .unwrap();
+    assert_eq!(
+        plan.replaces_text().unwrap(),
+        "1.0, which is kept for a rollback"
+    );
+    assert_eq!(plan.command.as_deref(), Some("bc"), "keeps the choices");
+    assert!(plan.want_desktop);
+    let app = engine.install(plan).unwrap();
+    assert_eq!(
+        (app.id.as_str(), app.current.as_str()),
+        (id.as_str(), "2.0")
+    );
+    assert_eq!(
+        app.source.location,
+        two.canonicalize().unwrap().to_str().unwrap()
+    );
+    assert_eq!(running("bc"), b"\x7fELF-beacon-2.0");
+
+    assert_eq!(engine.rollback(&id).unwrap(), "1.0");
+    assert_eq!(running("bc"), b"\x7fELF-beacon-1.0");
+    // The same version may be another build by now, so the file itself counts.
+    let rebuilt = build_tarball(
+        src.path(),
+        "beacon-2.0.tar.gz",
+        Comp::Gz,
+        &[E::File("beacon/beacon", b"\x7fELF-rebuilt", 0o755)],
+    );
+    let app = add(&mut engine, &rebuilt, AddOpts::default()).unwrap();
+    assert!(app.current.starts_with("2.0+"), "{}", app.current);
+    assert_eq!(running("bc"), b"\x7fELF-rebuilt");
+    // Going back and adding that very file again switches to it.
+    let label = app.current;
+    assert_eq!(engine.rollback(&id).unwrap(), "2.0");
+    let app = add(&mut engine, &rebuilt, AddOpts::default()).unwrap();
+    assert_eq!(app.current, label);
+    assert_eq!(engine.get(&id).unwrap().1.len(), 3);
+    // From 1.0 it is a jump over 2.0, and still back to where it came from.
+    engine.rollback(&id).unwrap();
+    assert_eq!(engine.rollback(&id).unwrap(), "1.0");
+    add(&mut engine, &rebuilt, AddOpts::default()).unwrap();
+    assert_eq!(engine.rollback(&id).unwrap(), "1.0");
+    add(&mut engine, &rebuilt, AddOpts::default()).unwrap();
+
+    // Choices made now win over the earlier ones.
+    let renamed = AddOpts {
+        command: Some("lamp".into()),
+        desktop: Some(false),
+        ..AddOpts::default()
+    };
+    let three = beacon(src.path(), "3.0", "tool");
+    add(&mut engine, &three, renamed).unwrap();
+    assert_eq!(running("lamp"), b"\x7fELF-beacon-3.0");
+    assert!(!bin.join("bc").exists());
+    assert!(check_of(&engine, &id).ok);
+
+    engine.remove(&id).unwrap();
+    assert!(!bin.join("lamp").exists());
+}
+
+#[test]
+fn an_app_stays_without_a_command_when_its_file_is_replaced() {
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = engine(root.path());
+    let none = AddOpts {
+        no_bin: true,
+        ..AddOpts::default()
+    };
+    add(&mut engine, &beacon(src.path(), "1.0", "tool"), none).unwrap();
+    let app = add(
+        &mut engine,
+        &beacon(src.path(), "2.0", "tool"),
+        AddOpts::default(),
+    )
+    .unwrap();
+    assert_eq!((app.current.as_str(), app.command), ("2.0", None));
+}
+
+#[test]
+fn a_replacement_cannot_take_the_command_of_another_app() {
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = engine(root.path());
+    add(
+        &mut engine,
+        &beacon(src.path(), "1.0", "tool"),
+        AddOpts::default(),
+    )
+    .unwrap();
+    add(&mut engine, &tool_tarball(src.path()), AddOpts::default()).unwrap();
+    let before = tree_snapshot(root.path());
+
+    let greedy = AddOpts {
+        command: Some("unpakt-fixture-tool".into()),
+        ..AddOpts::default()
+    };
+    let err = add(&mut engine, &beacon(src.path(), "2.0", "tool"), greedy).unwrap_err();
+    assert!(matches!(err, Error::CommandTaken { .. }), "{err:?}");
+    assert_eq!(tree_snapshot(root.path()), before);
+    assert_eq!(engine.get("beacon").unwrap().0.current, "1.0");
+}
+
+#[test]
+fn a_plan_made_before_the_app_changed_is_not_installed() {
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = engine(root.path());
+    add(
+        &mut engine,
+        &beacon(src.path(), "1.0", "tool"),
+        AddOpts::default(),
+    )
+    .unwrap();
+    let two = beacon(src.path(), "2.0", "tool");
+    let stale = engine
+        .inspect(two.to_str().unwrap(), AddOpts::default())
+        .unwrap();
+    add(
+        &mut engine,
+        &beacon(src.path(), "3.0", "tool"),
+        AddOpts::default(),
+    )
+    .unwrap();
+    let err = engine.install(stale).unwrap_err();
+    assert!(
+        matches!(&err, Error::Conflict(m) if m.contains("changed")),
+        "{err:?}"
+    );
+    assert_eq!(engine.get("beacon").unwrap().0.current, "3.0");
+
+    let stale = engine
+        .inspect(two.to_str().unwrap(), AddOpts::default())
+        .unwrap();
+    engine.remove("beacon").unwrap();
+    let err = engine.install(stale).unwrap_err();
+    assert!(
+        matches!(&err, Error::Conflict(m) if m.contains("changed")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn an_older_file_is_called_older() {
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = engine(root.path());
+    add(
+        &mut engine,
+        &beacon(src.path(), "2.0", "tool"),
+        AddOpts::default(),
+    )
+    .unwrap();
+    let one = beacon(src.path(), "1.0", "tool");
+    let plan = engine
+        .inspect(one.to_str().unwrap(), AddOpts::default())
+        .unwrap();
+    assert_eq!(
+        plan.replaces_text().unwrap(),
+        "the newer version 2.0, which is kept for a rollback"
+    );
+}
+
+#[test]
+fn a_forced_command_moves_to_the_replacement() {
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = engine(root.path());
+    let one = beacon(src.path(), "1.0", "tool");
+    add(&mut engine, &one, AddOpts::default()).unwrap();
+    let other = add(&mut engine, &tool_tarball(src.path()), AddOpts::default()).unwrap();
+    let forced = AddOpts {
+        command: other.command.clone(),
+        force: true,
+        ..AddOpts::default()
+    };
+    let two = beacon(src.path(), "2.0", "tool");
+    let app = add(&mut engine, &two, forced).unwrap();
+    assert_eq!(app.command, other.command);
+    assert_eq!(engine.get(&other.id).unwrap().0.command, None);
+    assert!(check_of(&engine, &other.id).ok);
+}
+
+/// The chosen program may be gone, or the new format may have none to choose.
+#[test]
+fn a_kept_entry_gives_way_when_the_new_file_lacks_it() {
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = engine(root.path());
+    let chosen = AddOpts {
+        entry: Some("tool".into()),
+        ..AddOpts::default()
+    };
+    let one = beacon(src.path(), "1.0", "tool");
+    let id = add(&mut engine, &one, chosen).unwrap().id;
+    let entry = |engine: &Engine| engine.get(&id).unwrap().1[0].entry.clone();
+
+    add(
+        &mut engine,
+        &beacon(src.path(), "2.0", "tool"),
+        AddOpts::default(),
+    )
+    .unwrap();
+    assert!(entry(&engine).ends_with("tool"));
+    add(
+        &mut engine,
+        &beacon(src.path(), "3.0", "other"),
+        AddOpts::default(),
+    )
+    .unwrap();
+    assert!(entry(&engine).ends_with("beacon"));
+    // It is forgotten, not only skipped.
+    add(
+        &mut engine,
+        &beacon(src.path(), "4.0", "tool"),
+        AddOpts::default(),
+    )
+    .unwrap();
+    assert!(entry(&engine).ends_with("beacon"));
+}
+
+#[test]
+fn a_rollback_to_an_appimage_still_starts_it_without_fuse() {
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let layout = Layout::under(root.path());
+    let host = Host {
+        fuse2: false,
+        ..Host::detect()
+    };
+    let mut engine = Engine::new(layout.clone(), host)
+        .unwrap()
+        .with_path_var(layout.bin.clone().into());
+    let image = build_appimage(
+        src.path(),
+        "beacon-1.0.AppImage",
+        &[E::File("AppRun", b"\x7fELF-image", 0o755)],
+    );
+    let app = add(&mut engine, &image, AddOpts::default()).unwrap();
+    let command = layout.bin.join(app.command.unwrap());
+    let wrapper = std::fs::read_to_string(&command).unwrap();
+    assert!(wrapper.contains("APPIMAGE_EXTRACT_AND_RUN"), "{wrapper}");
+
+    let two = beacon(src.path(), "2.0", "tool");
+    let app = add(&mut engine, &two, AddOpts::default()).unwrap();
+    assert_eq!(
+        (app.id.as_str(), app.format),
+        ("beacon", FormatKind::Tarball)
+    );
+    engine.rollback("beacon").unwrap();
+    assert_eq!(engine.get("beacon").unwrap().0.format, FormatKind::AppImage);
+    assert_eq!(std::fs::read_to_string(&command).unwrap(), wrapper);
 }

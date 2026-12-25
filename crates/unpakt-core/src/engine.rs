@@ -28,7 +28,10 @@ use crate::integrate::{
 };
 use crate::journal::{Expect, Intent};
 use crate::lock::{self, WriteLock};
-use crate::manifest::{AppRecord, FileKind, FileRecord, Manifest, VersionRecord, launcher_option};
+use crate::manifest::{
+    AppRecord, Changes, FileKind, FileRecord, Manifest, VersionRecord, format_option,
+    launcher_option,
+};
 use crate::model::{
     Artifact, Asset, EntryCandidate, FormatKind, Icon, PackageFamily, Payload, PayloadIndex,
     Release, SourceCfg, SourceKind,
@@ -192,6 +195,9 @@ pub struct InstallPlan {
     pub native_skipped: Option<String>,
     /// Whether the person agreed to a native install; front-ends set it.
     pub native_consent: bool,
+    /// What happens to the installed version, for an app that came from a local
+    /// file and so has no updates of its own.
+    pub replaces: Option<Replaces>,
     /// Another asset of the release that would install without these problems.
     pub alternative: Option<Alternative>,
 }
@@ -204,7 +210,32 @@ pub struct Alternative {
     pub format: FormatKind,
 }
 
+/// The installed version whose place a newer file takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replaces {
+    pub current: String,
+    /// Whether the file has an older version than the one in use.
+    pub with_older: bool,
+}
+
 impl InstallPlan {
+    /// What happens to the installed version, in words.
+    pub fn replaces_text(&self) -> Option<String> {
+        let replaces = self.replaces.as_ref()?;
+        let newer = if replaces.with_older {
+            "the newer version "
+        } else {
+            ""
+        };
+        // The package manager keeps no older version.
+        let kept = if self.backend == NATIVE_BACKEND {
+            ""
+        } else {
+            ", which is kept for a rollback"
+        };
+        Some(format!("{newer}{}{kept}", replaces.current))
+    }
+
     /// Why this plan must not be installed, or `None` when it may proceed.
     pub fn blocked(&self) -> Option<String> {
         if self.backend == NATIVE_BACKEND {
@@ -377,6 +408,55 @@ fn fetched_is_downgrade(app: &AppRecord, current: &VersionRecord, marker: Option
         assets: Vec::new(),
     };
     newer_release(app, current, &fetched).is_none()
+}
+
+/// Why an app installed from a local file has no updates, and how to get them.
+pub fn no_update_source(id: &str) -> Error {
+    Error::Unsupported(format!(
+        "{id} was installed from a local file and has no update source; to update it, add the \
+         newer file"
+    ))
+}
+
+fn changed_meanwhile(id: &str) -> Error {
+    Error::Conflict(format!(
+        "{id} was changed by another unpakt process; try again"
+    ))
+}
+
+/// Why `p` cannot be installed over `app`, and what to do instead.
+fn already_installed(app: &AppRecord, p: &InstallPlan) -> Error {
+    let id = &app.id;
+    if app.source.kind != SourceKind::LocalFile {
+        return Error::Conflict(format!(
+            "{id} is already installed; use `unpakt update {id}`"
+        ));
+    }
+    let installed = match (app.backend == NATIVE_BACKEND, p.backend == NATIVE_BACKEND) {
+        (true, false) => "for the whole system",
+        (false, true) => "for you only",
+        _ => &app.current,
+    };
+    Error::Conflict(format!(
+        "{id} is already installed ({installed}); remove it first to install this instead"
+    ))
+}
+
+/// The options of [`package_options`].
+const PACKAGE_OPTIONS: [&str; 3] = ["entry", "pattern", "format"];
+
+/// The choices about the package itself that later updates follow.
+fn package_options(p: &InstallPlan) -> Vec<(&'static str, String)> {
+    let [entry, pattern, format] = PACKAGE_OPTIONS;
+    let path = p.opts.entry.as_ref();
+    [
+        (entry, path.map(|e| e.to_string_lossy().into_owned())),
+        (pattern, p.opts.pattern.clone()),
+        (format, p.opts.format.map(|f| f.as_str().to_string())),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| Some((key, value?)))
+    .collect()
 }
 
 /// The command name an app is known by: the binary the package itself runs,
@@ -671,15 +751,9 @@ impl Engine {
     /// they are under the lock; those read earlier may be stale.
     fn lock_unchanged(&mut self, app: &AppRecord) -> Result<Locked> {
         let lock = self.begin()?;
-        let changed = || {
-            Error::Conflict(format!(
-                "{} was changed by another unpakt process; try again",
-                app.id
-            ))
-        };
         match self.manifest.get(&app.id)? {
             Some(now) if now.current == app.current && now.command == app.command => {}
-            _ => return Err(changed()),
+            _ => return Err(changed_meanwhile(&app.id)),
         }
         Ok(Locked {
             lock,
@@ -914,7 +988,7 @@ impl Engine {
         })
     }
 
-    pub fn inspect(&self, input: &str, opts: AddOpts) -> Result<InstallPlan> {
+    pub fn inspect(&self, input: &str, mut opts: AddOpts) -> Result<InstallPlan> {
         if let Some(command) = &opts.command {
             validate_command(command)?;
         }
@@ -979,7 +1053,7 @@ impl Engine {
             SourceKind::LocalFile => payload.version.as_deref(),
             SourceKind::DirectUrl | SourceKind::Github => release.version.as_deref(),
         };
-        let label = match (label_version, payload.version.as_deref()) {
+        let mut label = match (label_version, payload.version.as_deref()) {
             (Some(v), _) => version_label(v),
             // A download without a version in its name: the content hash tells
             // rebuilds apart, the package's own version makes it readable.
@@ -988,6 +1062,16 @@ impl Engine {
             }
             (None, _) => sha256_prefix(&canonical, &self.cancel)?,
         };
+
+        let existing = self.manifest.get(&id)?;
+        let from_files = |app: &AppRecord| {
+            app.source.kind == SourceKind::LocalFile && source.kind == SourceKind::LocalFile
+        };
+        let replaced = existing.filter(from_files);
+        if let Some(app) = &replaced {
+            self.keep_choices(app, &payload, &mut opts)?;
+            label = self.label_beside(app, label, &canonical)?;
+        }
 
         let entry = match &opts.entry {
             Some(wanted) => Some(
@@ -1087,13 +1171,72 @@ impl Engine {
             native_hint,
             native_skipped,
             native_consent: false,
+            replaces: None,
             alternative,
         };
+        if let Some(app) = &replaced {
+            plan.replaces = self.replaces(app, &plan)?;
+        }
         let warning = self.command_warning(&plan)?;
         plan.plan.payload.warnings.extend(warning);
         self.cancel.check()?;
         download.keep();
         Ok(plan)
+    }
+
+    /// The label for the file `path` of version `label`, next to the versions of
+    /// `app` on disk. One of them can have the same version but another content,
+    /// so then the content decides.
+    fn label_beside(&self, app: &AppRecord, label: String, path: &Path) -> Result<String> {
+        let versions = self.manifest.versions(&app.id)?;
+        let taken = |label: &str| versions.iter().any(|v| v.label == label);
+        if app.backend == NATIVE_BACKEND || !taken(&label) {
+            return Ok(label);
+        }
+        let hash = sha256_prefix(path, &self.cancel)?;
+        let rebuilt = version_label(&format!("{label}+{hash}"));
+        // Most likely the version in use is this very file.
+        if label == app.current && !taken(&rebuilt) {
+            return Ok(label);
+        }
+        Ok(rebuilt)
+    }
+
+    /// What `p` replaces of `app`, when both come from a local file: such an app
+    /// cannot be updated in any other way. `None` when `p` cannot take its place.
+    fn replaces(&self, app: &AppRecord, p: &InstallPlan) -> Result<Option<Replaces>> {
+        let same_place = (app.backend == NATIVE_BACKEND) == (p.backend == NATIVE_BACKEND);
+        if !same_place || p.plan.label == app.current {
+            return Ok(None);
+        }
+        let current = self.current_version(app)?;
+        let in_use = current.version.as_deref().unwrap_or(&current.label);
+        let order = crate::version::compare(&p.plan.label, in_use);
+        Ok(Some(Replaces {
+            current: app.current.clone(),
+            with_older: order == Some(std::cmp::Ordering::Less),
+        }))
+    }
+
+    /// Fills in what the user chose for `app` earlier and does not say now.
+    fn keep_choices(&self, app: &AppRecord, payload: &Payload, opts: &mut AddOpts) -> Result<()> {
+        if app.backend == NATIVE_BACKEND {
+            return Ok(());
+        }
+        opts.extract = true;
+        if opts.entry.is_none() {
+            opts.entry = self
+                .manifest
+                .option(&app.id, "entry")?
+                .map(PathBuf::from)
+                .filter(|kept| payload.entries.iter().any(|e| e.path == *kept));
+        }
+        if opts.command.is_none() {
+            opts.command = app.command.clone().filter(|_| !opts.no_bin);
+            opts.no_bin = opts.command.is_none();
+        }
+        opts.desktop = opts.desktop.or(Some(app.desktop));
+        Ok(())
     }
 
     /// What to tell the user about the command `p` adds, if anything.
@@ -1152,6 +1295,54 @@ impl Engine {
             .find(|id| !is_replaced(&self.layout, id, &file)))
     }
 
+    /// The other app that loses its command to `p`, if any. Fails unless that
+    /// was asked for.
+    fn claim_command(&self, p: &InstallPlan) -> Result<Option<String>> {
+        let Some(command) = &p.command else {
+            return Ok(None);
+        };
+        let owner = self.command_owner(command)?.filter(|id| *id != p.plan.id);
+        match owner {
+            Some(app) if !p.opts.force => Err(Error::CommandTaken {
+                command: command.clone(),
+                app,
+            }),
+            owner => Ok(owner),
+        }
+    }
+
+    /// Installs `p` as the next version of `app`.
+    fn replace(&mut self, app: &AppRecord, p: InstallPlan) -> Result<AppRecord> {
+        let Some(replaces) = &p.replaces else {
+            return Err(already_installed(app, &p));
+        };
+        if replaces.current != app.current {
+            return Err(changed_meanwhile(&app.id));
+        }
+        let versions = self.manifest.versions(&app.id)?;
+        if versions.iter().any(|v| v.label == p.plan.label) {
+            // The label has the hash of this very file.
+            if p.command != app.command || p.want_desktop != app.desktop {
+                return Err(Error::Conflict(format!(
+                    "{} {} is still installed; its command and launcher can only be chosen \
+                     when it is added for the first time",
+                    app.id, p.plan.label
+                )));
+            }
+            self.switch_to(app, &p.plan.label)?;
+            // A rollback then goes back to the version in use until now.
+            self.manifest
+                .reorder(&app.id, &[&app.current, &p.plan.label])?;
+        } else {
+            let label = p.plan.label.clone();
+            let source = p.source.clone();
+            let chosen = Some(package_options(&p));
+            let allow_risky = p.opts.allow_risky;
+            self.install_version(app, p, label, source, chosen, allow_risky)?;
+        }
+        Ok(self.get(&app.id)?.0)
+    }
+
     pub fn install(&mut self, p: InstallPlan) -> Result<AppRecord> {
         if p.backend == NATIVE_BACKEND {
             return self.install_native(p);
@@ -1161,24 +1352,17 @@ impl Engine {
             return Err(error);
         }
         let id = p.plan.id.clone();
+        if let Some(app) = self.manifest.get(&id)? {
+            return self.replace(&app, p);
+        }
+        if p.replaces.is_some() {
+            return Err(changed_meanwhile(&id));
+        }
         let _lock = self.begin()?;
-        if self.manifest.get(&id)?.is_some() {
-            return Err(Error::Conflict(format!(
-                "{id} is already installed; use `unpakt update {id}`"
-            )));
+        if let Some(app) = self.manifest.get(&id)? {
+            return Err(already_installed(&app, &p));
         }
-        let owner = p
-            .command
-            .as_deref()
-            .map(|command| self.command_owner(command))
-            .transpose()?
-            .flatten();
-        if let (Some(app), Some(command), false) = (&owner, &p.command, p.opts.force) {
-            return Err(Error::CommandTaken {
-                command: command.clone(),
-                app: app.clone(),
-            });
-        }
+        let owner = self.claim_command(&p)?;
         let backend = for_payload(&p.plan.payload)
             .ok_or_else(|| Error::Unsupported("no backend can install this package".into()))?;
 
@@ -1231,22 +1415,8 @@ impl Engine {
             exec_kind: installed.kind,
             installed_at: now(),
         };
-        let entry_opt = p
-            .opts
-            .entry
-            .as_ref()
-            .map(|e| e.to_string_lossy().into_owned());
-        let mut options: Vec<(&str, &str)> = Vec::new();
-        if let Some(entry) = &entry_opt {
-            options.push(("entry", entry));
-        }
-        if let Some(pattern) = &p.opts.pattern {
-            options.push(("pattern", pattern));
-        }
-        let format_opt = p.opts.format.map(|f| f.as_str());
-        if let Some(format) = format_opt {
-            options.push(("format", format));
-        }
+        let chosen = package_options(&p);
+        let mut options: Vec<(&str, &str)> = chosen.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let accepted = match &p.compat {
             Some(verdict @ Verdict::Risky(_)) if p.opts.allow_risky => {
                 Some(join_tags(&verdict.risk_tags()))
@@ -1329,9 +1499,7 @@ impl Engine {
         let allow_risky = opts.allow_risky;
         let (app, versions, _) = self.get(id)?;
         if app.source.kind == SourceKind::LocalFile {
-            return Err(Error::Unsupported(format!(
-                "{id} was installed from a local file and has no update source"
-            )));
+            return Err(no_update_source(id));
         }
         let current = self.current_version(&app)?;
         if app.backend == NATIVE_BACKEND {
@@ -1357,17 +1525,7 @@ impl Engine {
                 && target.label != current.label
             {
                 let label = target.label.clone();
-                let locked = self.lock_unchanged(&app)?;
-                let target = locked
-                    .versions
-                    .iter()
-                    .find(|v| v.label == target.label)
-                    .ok_or_else(|| {
-                        Error::Conflict(format!(
-                            "{id} was changed by another unpakt process; try again"
-                        ))
-                    })?;
-                self.activate(&app, target, &locked.files)?;
+                self.switch_to(&app, &label)?;
                 return Ok(Some(label));
             }
         }
@@ -1402,7 +1560,7 @@ impl Engine {
             self.keep_marker(&app, &current, p.marker.as_deref())?;
             return Ok(None);
         }
-        if let Some(target) = versions.iter().find(|v| v.label == label) {
+        if versions.iter().any(|v| v.label == label) {
             let fetched = Release {
                 version: p.plan.payload.version.clone(),
                 marker: p.marker.clone(),
@@ -1413,17 +1571,7 @@ impl Engine {
             if app.source.kind == SourceKind::DirectUrl
                 || newer_release(&app, &current, &fetched).is_some()
             {
-                let locked = self.lock_unchanged(&app)?;
-                let target = locked
-                    .versions
-                    .iter()
-                    .find(|v| v.label == target.label)
-                    .ok_or_else(|| {
-                        Error::Conflict(format!(
-                            "{id} was changed by another unpakt process; try again"
-                        ))
-                    })?;
-                self.activate(&app, target, &locked.files)?;
+                self.switch_to(&app, &label)?;
                 if app.source.kind == SourceKind::DirectUrl
                     && let Some(marker) = &p.marker
                 {
@@ -1438,6 +1586,56 @@ impl Engine {
         if fetched_is_downgrade(&app, &current, p.marker.as_deref()) {
             return Ok(None);
         }
+        let source = app.source.clone();
+        self.install_version(&app, p, label.clone(), source, None, allow_risky)?;
+        Ok(Some(label))
+    }
+
+    /// The options that tell the format of each version, so that a rollback
+    /// finds the one it goes back to. All `versions` without one are in the
+    /// format `app` has now.
+    fn version_formats(
+        &self,
+        app: &AppRecord,
+        versions: &[VersionRecord],
+        label: &str,
+        format: FormatKind,
+    ) -> Result<Vec<(String, &'static str)>> {
+        let mut out = vec![(format_option(label), format.as_str())];
+        for v in versions {
+            let key = format_option(&v.label);
+            if self.manifest.option(&app.id, &key)?.is_none() {
+                out.push((key, app.format.as_str()));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Makes the version `label`, which is still on disk, the current one.
+    fn switch_to(&mut self, app: &AppRecord, label: &str) -> Result<()> {
+        let locked = self.lock_unchanged(app)?;
+        let target = locked
+            .versions
+            .iter()
+            .find(|v| v.label == label)
+            .ok_or_else(|| changed_meanwhile(&app.id))?;
+        self.activate(app, target, &locked.files)
+    }
+
+    /// Installs `p` next to the current version of `app` and switches to it.
+    /// `chosen` takes the place of the options about the package, if given.
+    /// Any failure leaves the current version exactly as it was.
+    fn install_version(
+        &mut self,
+        app: &AppRecord,
+        mut p: InstallPlan,
+        label: String,
+        source: SourceCfg,
+        chosen: Option<Vec<(&'static str, String)>>,
+        allow_risky: bool,
+    ) -> Result<()> {
+        let id = app.id.as_str();
+        p.plan.label = label.clone();
         let mut accepted_tags: Option<std::collections::BTreeSet<String>> = None;
         match &p.compat {
             Some(verdict @ Verdict::NeedsContainer(_)) => {
@@ -1486,7 +1684,13 @@ impl Engine {
             lock: _lock,
             versions,
             files,
-        } = self.lock_unchanged(&app)?;
+        } = self.lock_unchanged(app)?;
+        let claims_command = p.command != app.command;
+        let owner = if claims_command {
+            self.claim_command(&p)?
+        } else {
+            None
+        };
         self.emit(Progress::Installing);
         let mut txn = self.journaled(id, Expect::Current(label.clone()))?;
         let known: Vec<&str> = versions.iter().map(|v| v.label.as_str()).collect();
@@ -1505,9 +1709,9 @@ impl Engine {
                 desktop_src: p.plan.payload.desktop.as_deref(),
                 keep_args: true,
                 icon: p.plan.payload.icon.as_ref(),
-                want_desktop: app.desktop,
-                command: app.command.as_deref(),
-                force: false,
+                want_desktop: p.want_desktop,
+                command: p.command.as_deref(),
+                force: p.opts.force,
                 no_fuse_appimage: p.plan.payload.format == FormatKind::AppImage && !self.host.fuse2,
                 owned: &files,
                 path_var: &self.path_var,
@@ -1538,10 +1742,10 @@ impl Engine {
             name: p.plan.name.clone(),
             format: p.plan.payload.format,
             backend: p.backend.to_string(),
-            source: app.source.clone(),
+            source,
             current: label.clone(),
-            desktop: app.desktop,
-            command: app.command.clone(),
+            desktop: p.want_desktop,
+            command: p.command.clone(),
         };
         let version = VersionRecord {
             label: label.clone(),
@@ -1562,17 +1766,33 @@ impl Engine {
             launcher.as_str(),
             p.plan.payload.desktop.as_deref().unwrap_or(""),
         )];
+        let forget: &[&str] = if chosen.is_some() {
+            &PACKAGE_OPTIONS
+        } else {
+            &[]
+        };
+        let chosen = chosen.unwrap_or_default();
+        options.extend(chosen.iter().map(|(k, v)| (*k, v.as_str())));
+        let formats = self.version_formats(app, &versions, &label, p.plan.payload.format)?;
+        options.extend(formats.iter().map(|(k, v)| (k.as_str(), *v)));
         options.extend(accepted_text.as_deref().map(|t| ("compat.accepted", t)));
         self.finish(txn, |manifest| {
-            manifest.commit_install_with(
+            manifest.commit_changes(
                 &record,
                 &version,
                 &integration.files,
-                &options,
-                &pruned_labels,
+                &Changes {
+                    options: &options,
+                    forget,
+                    prune: &pruned_labels,
+                    take_commands: claims_command,
+                },
             )
         })?;
-        Ok(Some(label))
+        if let (Some(owner), Some(command)) = (owner, &record.command) {
+            tracing::warn!("the command `{command}` now runs {id}; {owner} is left without one");
+        }
+        Ok(())
     }
 
     /// Makes the next-older installed version current again. Nothing is deleted.
@@ -1635,6 +1855,10 @@ impl Engine {
                 })
             });
 
+        let format = match self.manifest.option(id, &format_option(&target.label))? {
+            Some(format) => format.parse()?,
+            None => app.format,
+        };
         let mut txn = self.journaled(id, Expect::Current(target.label.clone()))?;
         let link = self.layout.apps.join(id).join("current");
         txn.symlink_swap(Path::new(&target.label), &link)?;
@@ -1652,7 +1876,7 @@ impl Engine {
                 want_desktop: app.desktop,
                 command: app.command.as_deref(),
                 force: false,
-                no_fuse_appimage: app.format == FormatKind::AppImage && !self.host.fuse2,
+                no_fuse_appimage: format == FormatKind::AppImage && !self.host.fuse2,
                 owned: files,
                 path_var: &self.path_var,
             },

@@ -63,20 +63,30 @@ impl Engine {
         let _download = self.download_guard(&p.plan.artifact.path);
         let id = p.plan.id.clone();
         let _lock = self.begin()?;
-        if self.manifest.get(&id)?.is_some() {
-            return Err(Error::Conflict(format!(
-                "{id} is already installed; use `unpakt update {id}`"
-            )));
+        let mut op = NativeOp::Install;
+        if let Some(app) = self.manifest.get(&id)? {
+            // The package manager replaces only a package of the same name.
+            let same_package =
+                self.manifest.option(&id, "pk.name")?.as_ref() == Some(&consent.name);
+            let Some(replaces) = p.replaces.as_ref().filter(|_| same_package) else {
+                return Err(already_installed(&app, &p));
+            };
+            if replaces.current != app.current {
+                return Err(changed_meanwhile(&id));
+            }
+            op = NativeOp::Update;
+        } else if p.replaces.is_some() {
+            return Err(changed_meanwhile(&id));
         }
         let artifact = std::fs::canonicalize(&p.plan.artifact.path).at(&p.plan.artifact.path)?;
 
         let mut options: Vec<(String, String)> = vec![("pk.name".into(), consent.name.clone())];
-        if let Some(pattern) = &p.opts.pattern {
-            options.push(("pattern".into(), pattern.clone()));
-        }
-        if let Some(format) = p.opts.format {
-            options.push(("format".into(), format.as_str().into()));
-        }
+        options.extend(
+            package_options(&p)
+                .into_iter()
+                .filter(|(key, _)| *key != "entry")
+                .map(|(key, value)| (key.to_string(), value)),
+        );
         let record = NativeRecord {
             name: p.plan.name.clone(),
             format: p.plan.payload.format.as_str().into(),
@@ -89,7 +99,7 @@ impl Engine {
             entry: native_entry(&p.plan.payload, p.plan.entry.as_ref()),
             options,
         };
-        self.apply_native(NativeOp::Install, &id, &artifact, &consent, record)
+        self.apply_native(op, &id, &artifact, &consent, record)
     }
 
     /// Journals the change, has PackageKit install `artifact`, then records

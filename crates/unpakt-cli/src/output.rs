@@ -50,6 +50,7 @@ pub fn summary_lines(p: &InstallPlan) -> Vec<String> {
         format!("asset:   {}", plan.artifact.file_name),
         format!("format:  {} -> {}", plan.payload.format.as_str(), p.backend),
     ];
+    out.extend(p.replaces_text().map(|text| format!("replaces: {text}")));
     out.push(match &plan.entry {
         Some(entry) => format!("entry:   {}", entry.path.display()),
         None => "entry:   (the file itself)".to_string(),

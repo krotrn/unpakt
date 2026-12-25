@@ -75,6 +75,9 @@ pub fn review_rows(p: &InstallPlan) -> Vec<(&'static str, String)> {
             if p.want_desktop { "yes" } else { "no" }.into(),
         ),
     ];
+    if let Some(text) = p.replaces_text() {
+        rows.insert(2, ("Replaces", text));
+    }
     if let Some(verdict) = &p.compat {
         rows.push(("Compatibility", verdict.label().into()));
     }
@@ -122,7 +125,9 @@ pub enum ReviewAction {
 pub fn review_action(p: &InstallPlan) -> ReviewAction {
     if let Some(consent) = p.consent() {
         return ReviewAction::InstallSystemWide {
-            for_me_only: !matches!(consent.verdict, Some(Verdict::NeedsContainer(_))),
+            // An app is either for the whole system or for one user, not both.
+            for_me_only: p.replaces.is_none()
+                && !matches!(consent.verdict, Some(Verdict::NeedsContainer(_))),
             consent: consent.message(),
         };
     }
@@ -912,6 +917,38 @@ mod tests {
             rows.last().unwrap(),
             &("Compatibility", "risky".to_string())
         );
+    }
+
+    #[test]
+    fn review_says_what_is_replaced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut plan = tarball_plan(tmp.path());
+        assert!(review_rows(&plan).iter().all(|(n, _)| *n != "Replaces"));
+        plan.replaces = Some(replaces("0.9"));
+        assert_eq!(
+            review_rows(&plan)[2],
+            ("Replaces", "0.9, which is kept for a rollback".into())
+        );
+    }
+
+    fn replaces(current: &str) -> unpakt_core::engine::Replaces {
+        unpakt_core::engine::Replaces {
+            current: current.into(),
+            with_older: false,
+        }
+    }
+
+    #[test]
+    fn a_system_wide_app_is_not_replaced_for_one_user() {
+        let offered = |plan: &InstallPlan| match review_action(plan) {
+            ReviewAction::InstallSystemWide { for_me_only, .. } => for_me_only,
+            other => panic!("unexpected {other:?}"),
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let mut plan = deb_plan(tmp.path(), true, AddOpts::default());
+        assert!(offered(&plan));
+        plan.replaces = Some(replaces("0.9"));
+        assert!(!offered(&plan));
     }
 
     #[test]

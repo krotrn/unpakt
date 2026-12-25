@@ -1145,6 +1145,52 @@ mod package_updates {
         engine.install(plan).unwrap().id
     }
 
+    /// A release as Strawberry publishes it: the source has the plainest name.
+    #[test]
+    fn a_source_tarball_gives_way_to_the_next_best_file() {
+        let forge = MockForge::start();
+        let src = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let engine = engine(root.path(), &forge);
+        let source = build_tarball(
+            src.path(),
+            "tool-1.0.tar.gz",
+            Comp::Gz,
+            &[
+                E::File("tool-1.0/configure", b"#!/bin/sh\n", 0o755),
+                E::File("tool-1.0/src/main.c", b"int main(){}", 0o644),
+            ],
+        );
+        let source = (
+            "tool-1.0.tar.gz".to_string(),
+            std::fs::read(source).unwrap(),
+        );
+        let deb = deb(src.path(), "1.0", false, &["GLIBC_2.34"]);
+        let deb_name = deb.0.clone();
+        forge.publish("1.0", vec![source.clone(), deb]);
+
+        let plan = engine.inspect(REPO, AddOpts::default()).unwrap();
+        assert_eq!(plan.plan.artifact.file_name, deb_name);
+        assert_eq!(plan.alternative, None, "the source is no alternative");
+        engine.discard(plan);
+        assert_eq!(super::download_dirs(engine.layout()), 0);
+
+        // Nothing else fits: the reason is the source code, not a missing file.
+        for opts in [
+            AddOpts {
+                format: Some(FormatKind::Tarball),
+                ..AddOpts::default()
+            },
+            AddOpts {
+                pattern: Some(r"tar\.gz$".into()),
+                ..AddOpts::default()
+            },
+        ] {
+            let err = engine.inspect(REPO, opts).unwrap_err();
+            assert!(matches!(err, Error::SourceTarball), "{err:?}");
+        }
+    }
+
     #[test]
     fn update_keeps_installed_format() {
         let forge = MockForge::start();

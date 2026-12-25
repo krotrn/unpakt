@@ -297,7 +297,7 @@ fn refuses_source_tarball() {
             E::File("proj-1.0/build.sh", b"#!/bin/sh\n", 0o755),
         ],
     );
-    assert!(matches!(inspect(&path), Err(Error::Refused(m)) if m.contains("source tarball")));
+    assert!(matches!(inspect(&path), Err(Error::SourceTarball)));
 }
 
 #[test]

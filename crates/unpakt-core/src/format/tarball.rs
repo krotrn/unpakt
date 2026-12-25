@@ -90,7 +90,7 @@ impl FormatPlugin for Tarball {
         let mut entries = candidates(&items, &name);
         let has_elf = entries.iter().any(|e| e.kind == ExecKind::Elf);
         if !has_elf && has_source_marker(&items) {
-            return Err(Error::Refused("source tarball".into()));
+            return Err(Error::SourceTarball);
         }
         if entries.is_empty() {
             return Err(Error::Refused("no executable found".into()));

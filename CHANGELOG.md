@@ -84,6 +84,11 @@ All notable changes to this project are documented here. The format follows
 - Updates are found for release tags that are not plain versions. `1.27.1b` after
   `1.27b` (Zen Browser) and releases named after a commit (RPCS3) were taken for
   no update.
+- The right file is chosen in releases with several builds: the plain one instead
+  of an add-on such as `-mlx` (Ollama) or a side tool such as `-cli`, the build for
+  your distribution when there is one, and the AppImage when it is as good a match
+  as the tarball. A tarball that turns out to be source code (Strawberry) is
+  skipped for the next best file.
 
 ### Security
 

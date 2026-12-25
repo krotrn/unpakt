@@ -30,8 +30,8 @@ use crate::journal::{Expect, Intent};
 use crate::lock::{self, WriteLock};
 use crate::manifest::{AppRecord, FileKind, FileRecord, Manifest, VersionRecord, launcher_option};
 use crate::model::{
-    Artifact, EntryCandidate, FormatKind, Icon, PackageFamily, Payload, PayloadIndex, Release,
-    SourceCfg, SourceKind,
+    Artifact, Asset, EntryCandidate, FormatKind, Icon, PackageFamily, Payload, PayloadIndex,
+    Release, SourceCfg, SourceKind,
 };
 use crate::naming::{derive_id, slug, validate_command, version_label};
 use crate::packagekit::dbus::Dbus;
@@ -284,6 +284,16 @@ pub struct Check {
     pub name: String,
     pub ok: bool,
     pub detail: String,
+}
+
+/// An asset that was fetched and read.
+struct Fetched {
+    asset: Asset,
+    artifact: Artifact,
+    payload: Payload,
+    /// See [`InstallPlan::served_marker`].
+    served_marker: Option<String>,
+    download: DownloadGuard,
 }
 
 pub struct Engine {
@@ -851,6 +861,59 @@ impl Engine {
         Ok((download.path, download.etag.or(download.last_modified)))
     }
 
+    /// Fetches and reads the best asset of `release`. Source code often has the
+    /// plainest name, and only its content tells; such an asset is dropped from
+    /// `release` and the next best one tried.
+    fn fetch_app(
+        &self,
+        source: &SourceCfg,
+        release: &mut Release,
+        pattern: Option<&Regex>,
+        format: Option<FormatKind>,
+    ) -> Result<Fetched> {
+        let mut source_found = false;
+        loop {
+            let asset = match choose(&release.assets, &self.host, pattern, format) {
+                Ok(asset) => asset.clone(),
+                Err(_) if source_found => return Err(Error::SourceTarball),
+                Err(e) => return Err(e),
+            };
+            match self.fetch(source, asset.clone()) {
+                Err(Error::SourceTarball) => {
+                    source_found = true;
+                    release.assets.retain(|a| a.name != asset.name);
+                }
+                fetched => return fetched,
+            }
+        }
+    }
+
+    fn fetch(&self, source: &SourceCfg, asset: Asset) -> Result<Fetched> {
+        let (path, served_marker) = match source.kind {
+            SourceKind::LocalFile => (PathBuf::from(&asset.url), None),
+            SourceKind::Github => (self.download_asset(&asset.url)?.0, None),
+            SourceKind::DirectUrl => self.download_asset(&asset.url)?,
+        };
+        let download = self.download_guard(&path);
+        let artifact = Artifact {
+            file_name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            path,
+        };
+        self.emit(Progress::Inspecting);
+        self.cancel.check()?;
+        let payload = detect(&artifact)?.inspect(&artifact, &self.cancel)?;
+        Ok(Fetched {
+            asset,
+            artifact,
+            payload,
+            served_marker,
+            download,
+        })
+    }
+
     pub fn inspect(&self, input: &str, opts: AddOpts) -> Result<InstallPlan> {
         if let Some(command) = &opts.command {
             validate_command(command)?;
@@ -865,29 +928,19 @@ impl Engine {
         if source.kind != SourceKind::LocalFile {
             self.emit(Progress::Fetching);
         }
-        let (release, unread_marker) = plugin.to_download(&source, &self.http)?;
-        let asset = choose(&release.assets, &self.host, pattern.as_ref(), opts.format)?;
-        let (canonical, served_marker) = match source.kind {
-            SourceKind::LocalFile => (PathBuf::from(&asset.url), None),
-            SourceKind::Github => (self.download_asset(&asset.url)?.0, None),
-            SourceKind::DirectUrl => self.download_asset(&asset.url)?,
-        };
-        let download = self.download_guard(&canonical);
+        let (mut release, unread_marker) = plugin.to_download(&source, &self.http)?;
+        let Fetched {
+            asset,
+            artifact,
+            payload,
+            served_marker,
+            download,
+        } = self.fetch_app(&source, &mut release, pattern.as_ref(), opts.format)?;
         // Only now: a failed download has already said why.
         if let Some(e) = unread_marker {
             tracing::warn!("could not read a version marker: {e}");
         }
-        let file_name = canonical
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let artifact = Artifact {
-            path: canonical.clone(),
-            file_name,
-        };
-        self.emit(Progress::Inspecting);
-        self.cancel.check()?;
-        let payload = detect(&artifact)?.inspect(&artifact, &self.cancel)?;
+        let canonical = artifact.path.clone();
         if let Some(wanted) = opts.format
             && payload.format != wanted
         {

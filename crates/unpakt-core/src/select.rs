@@ -1,3 +1,5 @@
+use std::cmp::Reverse;
+
 use regex::Regex;
 
 use crate::error::{Error, Result};
@@ -166,7 +168,8 @@ fn score_among(
             .iter()
             .any(|t| list.contains(&t.as_str()) && !shared.contains(&t.as_str()))
     };
-    if !is_package && linux {
+    // An AppImage never says more by naming the only system it runs on.
+    if !is_package && (linux || kind == FormatKind::AppImage) {
         score += 10;
     }
     // Every other format exists on Linux only.
@@ -177,7 +180,10 @@ fn score_among(
     Some(score)
 }
 
-/// The best-scoring asset for `host`. Ties keep the earliest asset.
+/// The best-scoring asset for `host`. Of equal ones, a build for the host's
+/// distribution wins, then the one with the fewest words in its name: the
+/// others are variants, add-ons or side tools (`-cli`, `-rocm`). What is still
+/// equal keeps the earliest asset.
 pub fn choose<'a>(
     assets: &'a [Asset],
     host: &Host,
@@ -194,13 +200,19 @@ pub fn choose<'a>(
         .chain(NOT_THE_APP_TOKENS)
         .filter(|word| names.iter().all(|n| n.iter().any(|t| t == word)))
         .collect();
-    let mut best: Option<(i32, &Asset)> = None;
+    let mut best: Option<((i32, bool, Reverse<usize>), &Asset)> = None;
     for asset in assets {
         let Some(score) = score_among(&asset.name, host, pattern, format, &shared) else {
             continue;
         };
-        if best.is_none_or(|(top, _)| score > top) {
-            best = Some((score, asset));
+        let words = tokens(&asset.name.to_ascii_lowercase());
+        let word_count = words
+            .iter()
+            .filter(|word| word.contains(|c: char| c.is_ascii_alphabetic()))
+            .count();
+        let rank = (score, names_distribution(&words, host), Reverse(word_count));
+        if best.as_ref().is_none_or(|(top, _)| rank > *top) {
+            best = Some((rank, asset));
         }
     }
     best.map(|(_, asset)| asset).ok_or_else(|| {
@@ -214,6 +226,11 @@ pub fn choose<'a>(
             None => Error::NotFound(format!("no release asset matches this host: {names}")),
         }
     })
+}
+
+fn names_distribution(words: &[String], host: &Host) -> bool {
+    let mut ids = host.os_id.iter().chain(&host.os_like);
+    ids.any(|id| words.contains(id))
 }
 
 /// Splits a lowercased name on non-alphanumeric characters, rejoining `x86` `64` into `x86_64`.
@@ -523,6 +540,64 @@ mod tests {
             let list = assets(&names);
             let picked = choose(&list, &host, None, None).unwrap();
             assert_eq!(picked.name, names[wanted], "{names:?}");
+        }
+    }
+
+    /// Names as published by the projects; both orders must give the same pick.
+    #[test]
+    fn real_releases_give_the_plain_build() {
+        for (os_id, names, wanted) in [
+            (
+                "ubuntu", // Ollama
+                &[
+                    "ollama-linux-amd64-mlx.tar.zst",
+                    "ollama-linux-amd64-rocm.tar.zst",
+                    "ollama-linux-amd64.tar.zst",
+                    "ollama-linux-arm64.tar.zst",
+                ][..],
+                "ollama-linux-amd64.tar.zst",
+            ),
+            (
+                "ubuntu", // VSCodium
+                &[
+                    "vscodium-cli-linux-x64-1.99.0.tar.gz",
+                    "vscodium-reh-linux-x64-1.99.0.tar.gz",
+                    "VSCodium-linux-x64-1.99.0.tar.gz",
+                ],
+                "VSCodium-linux-x64-1.99.0.tar.gz",
+            ),
+            (
+                "fedora", // RustDesk
+                &[
+                    "rustdesk-1.5.5-0.x86_64-suse.rpm",
+                    "rustdesk-1.5.5-0.x86_64.rpm",
+                ],
+                "rustdesk-1.5.5-0.x86_64.rpm",
+            ),
+            (
+                "suse",
+                &[
+                    "rustdesk-1.5.5-0.x86_64-suse.rpm",
+                    "rustdesk-1.5.5-0.x86_64.rpm",
+                ],
+                "rustdesk-1.5.5-0.x86_64-suse.rpm",
+            ),
+            (
+                "ubuntu", // Helix
+                &[
+                    "helix-25.07.1-x86_64-linux.tar.xz",
+                    "helix-25.07.1-x86_64.AppImage",
+                    "helix-25.07.1-source.tar.xz",
+                ],
+                "helix-25.07.1-x86_64.AppImage",
+            ),
+        ] {
+            let host = host_of(os_id);
+            let mut list = assets(names);
+            for _ in 0..2 {
+                assert_eq!(choose(&list, &host, None, None).unwrap().name, wanted);
+                list.reverse();
+            }
         }
     }
 

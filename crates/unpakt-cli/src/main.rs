@@ -541,7 +541,10 @@ fn update_apps(
             Err(e) => {
                 refused |= matches!(
                     e,
-                    Error::Refused(_) | Error::NeedsAcceptance(_) | Error::NeedsConsent(_)
+                    Error::Refused(_)
+                        | Error::SourceTarball
+                        | Error::NeedsAcceptance(_)
+                        | Error::NeedsConsent(_)
                 );
                 note_update_failure(&app.id, e, &mut failed)?
             }
@@ -660,6 +663,7 @@ fn exit_code(err: &anyhow::Error) -> u8 {
             err.downcast_ref::<Error>(),
             Some(
                 Error::Refused(_)
+                    | Error::SourceTarball
                     | Error::SensitiveCommand { .. }
                     | Error::NeedsAcceptance(_)
                     | Error::NeedsConsent(_)

@@ -80,7 +80,9 @@ show a review step in between, or drop the plan with `Engine::discard`.
 2. Asset selection (`select.rs`). Names are scored: checksum and signature
    files, other operating systems and other architectures are rejected;
    `.AppImage` beats a tarball; names that mention the host architecture and
-   `linux` score higher. `--pattern` filters by regex first.
+   `linux` score higher. Of equal names, one that names the host's distribution
+   wins, then the one with the fewest words. `--pattern` filters by regex first.
+   When inspection finds that the choice is source code, the next best is tried.
 3. Download (`http.rs`, `Engine::download_asset`). Streamed to a fresh `dl-*`
    directory in the cache, checking the length and polling the cancel flag.
 4. Format detection (`format/`). Plugins sniff the file by magic bytes, not

@@ -11,6 +11,8 @@ pub enum Error {
     Unsupported(String),
     #[error("refused: {0}")]
     Refused(String),
+    #[error("refused: this is a source tarball, not a ready-to-run app")]
+    SourceTarball,
     #[error("not found: {0}")]
     NotFound(String),
     #[error("conflict: {0}")]

@@ -1330,3 +1330,38 @@ fn a_package_installed_for_one_user_stays_that_way_when_replaced() {
     assert_eq!(engine.install(plan).unwrap().current, "2.0");
     assert_eq!(installs(&pk), 0);
 }
+
+/// apt only takes a file for a package when its name ends in `.deb`.
+#[test]
+fn a_package_without_an_extension_is_never_handed_over_like_that() {
+    let forge = common::MockForge::start();
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let deb = hello_deb(src.path(), None);
+    forge.publish("-", vec![("x".into(), std::fs::read(&deb).unwrap())]);
+    let engine = native_engine(root.path(), &hello_fake())
+        .with_http(Http::new(&forge.api_url(), None).unwrap());
+
+    let link = format!("{}/raw/latest", forge.api_url());
+    let plan = engine.inspect(&link, AddOpts::default()).unwrap();
+    assert_eq!(plan.route(), Some(Route::Native));
+    assert_eq!(plan.plan.artifact.file_name, "latest.deb");
+    assert!(plan.plan.artifact.path.is_file());
+    assert!(plan.plan.label.starts_with("1.0+"), "{}", plan.plan.label);
+
+    let link = format!("{}/raw/{}", forge.api_url(), "x".repeat(255));
+    assert!(engine.inspect(&link, AddOpts::default()).is_ok());
+
+    // A file of the user keeps its name, so it is extracted instead.
+    for name in ["hello", "hello.rpm"] {
+        let renamed = src.path().join(name);
+        std::fs::copy(&deb, &renamed).unwrap();
+        let plan = engine
+            .inspect(renamed.to_str().unwrap(), AddOpts::default())
+            .unwrap();
+        assert_eq!(plan.route(), Some(Route::Extract), "{name}");
+        assert_eq!(plan.native_hint, None);
+        let why = plan.native_skipped.unwrap();
+        assert!(why.contains(".deb"), "{why}");
+    }
+}

@@ -1660,3 +1660,65 @@ fn a_rollback_to_an_appimage_still_starts_it_without_fuse() {
     assert_eq!(engine.get("beacon").unwrap().0.format, FormatKind::AppImage);
     assert_eq!(std::fs::read_to_string(&command).unwrap(), wrapper);
 }
+
+/// Whoever names one file has chosen already, so its name decides nothing.
+#[test]
+fn a_file_is_not_judged_by_the_words_in_its_name() {
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let engine = Engine::new(Layout::under(root.path()), Host::detect()).unwrap();
+    let inspect = |name: &str| {
+        let program = E::File("app/tool", b"#!/bin/sh\n", 0o755);
+        let built = build_tarball(src.path(), "built.tar.gz", Comp::Gz, &[program]);
+        let file = src.path().join(name);
+        std::fs::rename(built, &file).unwrap();
+        engine.inspect(file.to_str().unwrap(), AddOpts::default())
+    };
+    let plan = inspect("android-studio-1.0.tar.gz").unwrap();
+    assert_eq!(plan.plan.id, "android-studio");
+    for name in ["windows-tools-debug.tgz", "download"] {
+        assert!(inspect(name).is_ok(), "{name}");
+    }
+    let err = inspect("app-1.0-riscv64.tar.gz").unwrap_err();
+    assert!(
+        matches!(&err, Error::Unsupported(m) if m.contains("processor")),
+        "{err:?}"
+    );
+
+    let opts = |pattern: &str| AddOpts {
+        pattern: Some(pattern.into()),
+        ..AddOpts::default()
+    };
+    let named = src.path().join("android-studio-1.0.tar.gz");
+    let named = named.to_str().unwrap();
+    assert!(engine.inspect(named, opts("studio")).is_ok());
+    let err = engine.inspect(named, opts("stable")).unwrap_err();
+    assert!(
+        matches!(&err, Error::NotFound(m) if m.contains("--pattern")),
+        "{err:?}"
+    );
+
+    // An AppImage for another processor, under a name that does not say so.
+    let image = build_appimage(src.path(), "a.AppImage", &[]);
+    let mut bytes = std::fs::read(image).unwrap();
+    bytes[18..20].copy_from_slice(&243u16.to_le_bytes());
+    let foreign = src.path().join("latest");
+    std::fs::write(&foreign, bytes).unwrap();
+    let err = engine
+        .inspect(foreign.to_str().unwrap(), AddOpts::default())
+        .unwrap_err();
+    assert!(
+        matches!(&err, Error::Unsupported(m) if m.contains("processor")),
+        "{err:?}"
+    );
+
+    let zip = src.path().join("app.zip");
+    std::fs::write(&zip, b"PK\x03\x04rest").unwrap();
+    let err = engine
+        .inspect(zip.to_str().unwrap(), AddOpts::default())
+        .unwrap_err();
+    assert!(
+        matches!(&err, Error::Unsupported(m) if m.contains("zip")),
+        "{err:?}"
+    );
+}

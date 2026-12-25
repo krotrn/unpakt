@@ -1500,3 +1500,91 @@ fn a_repository_does_not_replace_an_app_installed_from_a_file() {
         "{err:?}"
     );
 }
+
+/// The version is in the name the server gives, not in the link.
+#[test]
+fn a_link_without_a_file_name_installs_and_updates() {
+    for link in ["get", "latest"] {
+        let forge = MockForge::start();
+        let src = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let mut engine = engine(root.path(), &forge);
+        let url = format!("{}/{link}?file=", forge.api_url());
+        let name = "unpakt-fixture-link-1.0.0.tar.gz";
+        let publish = |body: &[u8]| {
+            let program = E::File("unpakt-fixture-link/tool", body, 0o755);
+            let file = build_tarball(src.path(), name, Comp::Gz, &[program]);
+            forge.publish("v1", vec![(name.into(), std::fs::read(file).unwrap())]);
+        };
+
+        publish(b"#!/bin/sh\n");
+        let plan = engine
+            .inspect(&format!("{url}{name}"), AddOpts::default())
+            .unwrap();
+        assert_eq!(plan.plan.artifact.file_name, name);
+        let app = engine.install(plan).unwrap();
+        assert_eq!(app.id, "unpakt-fixture-link");
+        assert_eq!(app.current, "1.0.0");
+
+        assert_eq!(engine.update(&app.id).unwrap(), None);
+        publish(b"#!/bin/sh\necho rebuilt\n");
+        let label = engine.update(&app.id).unwrap().unwrap();
+        assert!(label.starts_with("1.0.0+"), "{label}");
+        assert_eq!(engine.update(&app.id).unwrap(), None);
+    }
+}
+
+#[test]
+fn a_web_page_is_named_as_one() {
+    let forge = MockForge::start();
+    let root = tempfile::tempdir().unwrap();
+    let engine = engine(root.path(), &forge);
+    let err = engine
+        .inspect(&format!("{}/page", forge.api_url()), AddOpts::default())
+        .unwrap_err();
+    assert!(
+        matches!(&err, Error::Unsupported(m) if m.contains("web page")),
+        "{err:?}"
+    );
+}
+
+/// The first asset of the forge, served without a name.
+#[test]
+fn a_nameless_tarball_is_named_after_its_contents() {
+    let forge = MockForge::start();
+    let src = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let engine = engine(root.path(), &forge);
+    for (program, id, label) in [
+        ("tool-1.4.0/run", "tool", Some("1.4.0")),
+        ("loose", "loose", None),
+        ("tool-1.4.0-linux-amd64", "tool", Some("1.4.0")),
+        ("usr/bin/paint", "paint", None),
+        ("linux-x64/paint", "paint", None),
+    ] {
+        let entries = [E::File(program, b"#!/bin/sh\n", 0o755)];
+        let file = build_tarball(src.path(), "x.tar.gz", Comp::Gz, &entries);
+        forge.publish("v1", vec![("x".into(), std::fs::read(file).unwrap())]);
+        // The number in the link is not the version of the app.
+        for link in ["raw/latest", "raw/ubuntu-22.04", "stored"] {
+            let url = format!("{}/{link}", forge.api_url());
+            let plan = engine.inspect(&url, AddOpts::default()).unwrap().plan;
+            assert_eq!(plan.id, id, "{link}");
+            if let Some(label) = label {
+                assert_eq!(plan.label, label, "{link}");
+            }
+            assert_ne!(plan.label, "22.04");
+        }
+    }
+}
+
+#[test]
+fn a_link_without_a_file_name_has_no_version() {
+    use unpakt_core::source::resolve;
+    let version = |url: &str| {
+        let (plugin, cfg) = resolve(url).unwrap();
+        plugin.without_latest(&cfg).unwrap().version
+    };
+    assert_eq!(version("https://h/app-1.2.deb"), Some("1.2.deb".into()));
+    assert_eq!(version("https://h/raw/ubuntu-22.04"), None);
+}

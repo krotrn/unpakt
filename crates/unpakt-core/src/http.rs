@@ -9,14 +9,18 @@ use percent_encoding::percent_decode_str;
 use reqwest::StatusCode;
 use reqwest::blocking::{Client, Response};
 use reqwest::header::{
-    ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, ETAG, HeaderValue, LAST_MODIFIED,
+    ACCEPT_ENCODING, AUTHORIZATION, CONTENT_DISPOSITION, CONTENT_ENCODING, ETAG, HeaderValue,
+    LAST_MODIFIED,
 };
 use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::cancel::Cancel;
 use crate::error::{Error, IoResultExt, Result};
+use crate::naming::has_package_extension;
 
+/// Common filesystems take 255 bytes; an extension may still be added.
+const MAX_FILE_NAME: usize = 240;
 const GITHUB_API: &str = "https://api.github.com";
 const CATALOGUE: &str = "https://appimage.github.io/feed.json";
 /// The catalogue has about 4 MB; this only keeps a broken server from filling the memory.
@@ -56,21 +60,62 @@ fn header(resp: &Response, name: reqwest::header::HeaderName) -> Option<String> 
         .map(str::to_string)
 }
 
-/// The decoded last path segment of `url`, if it is safe to use as a file name.
-fn file_name_of(url: &Url) -> Result<String> {
-    let raw = url
-        .path_segments()
-        .and_then(|mut s| s.next_back())
-        .unwrap_or("");
-    let name = percent_decode_str(raw)
-        .decode_utf8()
-        .map_err(|_| Error::Refused(format!("{url}: file name is not valid UTF-8")))?;
-    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
-        return Err(Error::Refused(format!(
-            "{url}: unsafe or missing file name `{name}`"
-        )));
+/// The last part of `name`, if it is safe to use as a file name.
+fn safe_file_name(name: &str) -> Option<String> {
+    let last = name.rsplit(['/', '\\']).next()?.trim();
+    let safe = !matches!(last, "" | "." | "..")
+        && last.len() <= MAX_FILE_NAME
+        && !last.contains(char::is_control);
+    safe.then(|| last.to_string())
+}
+
+/// The file name in a `Content-Disposition` header (RFC 6266). The extended
+/// `filename*` goes before the plain one.
+fn attachment_name(header: &str) -> Option<String> {
+    let mut quoted = false;
+    let mut escaped = false;
+    let parameters = header.split(|c| {
+        let end = c == ';' && !quoted;
+        if c == '"' && !escaped {
+            quoted = !quoted;
+        }
+        escaped = c == '\\' && quoted && !escaped;
+        end
+    });
+    let mut plain = None;
+    for parameter in parameters {
+        let Some((key, value)) = parameter.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim().to_ascii_lowercase().as_str() {
+            "filename*" => {
+                let encoded = value.splitn(3, '\'').nth(2);
+                let decoded = encoded.map(|v| percent_decode_str(v).decode_utf8_lossy());
+                if let Some(name) = decoded.and_then(|v| safe_file_name(&v)) {
+                    return Some(name);
+                }
+            }
+            "filename" => plain = safe_file_name(value.trim_matches('"')),
+            _ => {}
+        }
     }
-    Ok(name.into_owned())
+    plain
+}
+
+/// The decoded last path segment of `url`, if it is safe to use as a file name.
+fn file_name_of(url: &Url) -> Option<String> {
+    let segment = url.path_segments()?.next_back()?;
+    safe_file_name(&percent_decode_str(segment).decode_utf8().ok()?)
+}
+
+/// What to call the file behind `url`: a link need not end in its name. A name
+/// in the link that says what the file is goes before what the server says.
+fn download_name(url: &Url, served: Option<String>) -> String {
+    let linked = file_name_of(url);
+    let clear = linked.clone().filter(|name| has_package_extension(name));
+    let name = clear.or(served).or(linked);
+    name.unwrap_or_else(|| "download".into())
 }
 
 /// The `Authorization` value for `token`.
@@ -99,6 +144,9 @@ fn same_origin(a: &Url, b: &Url) -> bool {
 /// What a download consists of, in order: one `Start`, then the body.
 enum Piece {
     Start {
+        /// The file name the server gave, or the one at the end of redirects when
+        /// it says what the file is and is not just a storage key.
+        name: Option<String>,
         etag: Option<String>,
         last_modified: Option<String>,
         length: Option<u64>,
@@ -118,7 +166,12 @@ fn send_pieces(
     if !status.is_success() {
         return Err(http_err(url, format!("status {status}")));
     }
+    let attachment = resp.headers().get(CONTENT_DISPOSITION);
+    let attachment = attachment.map(|v| String::from_utf8_lossy(v.as_bytes()));
     let start = Piece::Start {
+        name: attachment
+            .and_then(|v| attachment_name(&v))
+            .or_else(|| file_name_of(resp.url()).filter(|n| has_package_extension(n))),
         etag: header(&resp, ETAG),
         last_modified: header(&resp, LAST_MODIFIED),
         length: resp.content_length(),
@@ -293,7 +346,7 @@ impl Http {
     ) -> Result<Download> {
         cancel.check()?;
         let parsed = Url::parse(url).map_err(|e| http_err(url, e))?;
-        let name = file_name_of(&parsed)?;
+        let link = parsed.clone();
         // A silent server blocks a read, so another thread does the reading.
         let (pieces, incoming) = sync_channel(4);
         let (client, address) = (self.client.clone(), url.to_string());
@@ -304,6 +357,7 @@ impl Http {
         });
         let next = || cancel.recv(&incoming)?.transpose();
         let Some(Piece::Start {
+            name,
             etag,
             last_modified,
             length: expected,
@@ -336,7 +390,7 @@ impl Http {
         }
         part.flush().at(part.path())?;
 
-        let path = dest_dir.join(name);
+        let path = dest_dir.join(download_name(&link, name));
         part.persist(&path).map_err(|e| Error::Io {
             path: path.clone(),
             source: e.error,
@@ -416,5 +470,47 @@ mod tests {
             &a,
             &Url::parse("http://localhost:1/y").unwrap()
         ));
+    }
+
+    #[test]
+    fn reads_the_name_of_an_attachment() {
+        let name = |header: &str| attachment_name(header);
+        let some = |name: &str| Some(name.to_string());
+        assert_eq!(name("attachment; filename=app.deb"), some("app.deb"));
+        assert_eq!(
+            name("attachment; FileName=\"my; app.deb\"; size=3"),
+            some("my; app.deb")
+        );
+        assert_eq!(
+            name("attachment; filename=\"a.deb\"; filename*=UTF-8''%C3%A4.deb"),
+            some("ä.deb")
+        );
+        // Only ever a name, never a path.
+        assert_eq!(name("attachment; filename=\"../../x.deb\""), some("x.deb"));
+        assert_eq!(
+            name("attachment; filename*=UTF-8''..%2Fx.deb"),
+            some("x.deb")
+        );
+        for bad in [
+            "attachment",
+            "attachment; filename=\"..\"",
+            "filename=\"a\u{1b}b\"",
+        ] {
+            assert_eq!(name(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn names_a_download() {
+        let name = |url: &str, served: Option<&str>| {
+            download_name(&Url::parse(url).unwrap(), served.map(String::from))
+        };
+        assert_eq!(
+            name("https://h/app-1.0.deb?x", Some("b.deb")),
+            "app-1.0.deb"
+        );
+        assert_eq!(name("https://h/latest", Some("b.deb")), "b.deb");
+        assert_eq!(name("https://h/latest", None), "latest");
+        assert_eq!(name("https://h/", None), "download");
     }
 }

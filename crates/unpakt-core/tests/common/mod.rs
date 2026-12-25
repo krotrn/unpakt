@@ -667,7 +667,10 @@ struct ForgeState {
 }
 
 /// An in-process stand-in for a release API and its download host. It serves
-/// `/repos/o/r/releases/latest` and `/dl/<name>` on a loopback port.
+/// `/repos/o/r/releases/latest` and `/dl/<name>` on a loopback port, and links
+/// without a file name: `/get?file=<name>` names the file in a header,
+/// `/latest?file=<name>` redirects to it and `/page` is a web page. `/raw/<x>`
+/// sends the first asset without any name; `/stored` redirects there.
 pub struct MockForge {
     port: u16,
     state: std::sync::Arc<std::sync::Mutex<ForgeState>>,
@@ -918,6 +921,29 @@ fn serve(
                 bytes.clone(),
                 claimed,
             )
+        } else if let Some(name) = path.strip_prefix("/get?file=")
+            && let Some((_, bytes)) = state.assets.iter().find(|(n, _)| n == name)
+        {
+            let extra = format!(
+                "ETag: {}\r\nContent-Disposition: attachment; filename=\"{name}\"\r\n",
+                etag_of(bytes)
+            );
+            ("200 OK", extra, bytes.clone(), bytes.len())
+        } else if path.starts_with("/raw/")
+            && let Some((_, bytes)) = state.assets.first()
+        {
+            let extra = format!("ETag: {}\r\n", etag_of(bytes));
+            ("200 OK", extra, bytes.clone(), bytes.len())
+        } else if path == "/stored" {
+            let extra = "Location: /raw/3f29c1ab\r\n".to_string();
+            ("302 Found", extra, Vec::new(), 0)
+        } else if let Some(name) = path.strip_prefix("/latest?file=") {
+            let extra = format!("Location: /dl/{name}\r\n");
+            ("302 Found", extra, Vec::new(), 0)
+        } else if path == "/page" {
+            let body = b"\n<!DOCTYPE html>\n<html><body>Downloads</body></html>\n".to_vec();
+            let len = body.len();
+            ("200 OK", String::new(), body, len)
         } else {
             ("404 Not Found", String::new(), Vec::new(), 0)
         };

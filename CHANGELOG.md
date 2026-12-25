@@ -104,6 +104,23 @@ All notable changes to this project are documented here. The format follows
   opened while it is busy or asks a question, and the rest of several files
   opened together, are reviewed one after the other, and a message says so. A
   file can be dropped on every page, and `unpakt-gui <link>` opens the link.
+- A file or download link is no longer refused for a word in its name, such as
+  `android-studio-1.0.tar.gz`: whoever names one file has chosen already. In a
+  GitHub release, only tarballs that do not also say Linux are skipped for it.
+- Download links that do not end in a file name work, such as `/download/latest`:
+  the name comes from the server, from the end of its redirects or from the
+  contents. A link to a web
+  page, a `.zip` file and a plain executable are each named as what they are.
+  contents. A link to a web page, a `.zip` file and a plain executable are each
+  named as what they are.
+- An AppImage for another processor is refused even when its name does not say so.
+- The desktop app keeps the keyboard focus after an update or a rollback, so
+  Escape and Alt+Left go back again. The installed list keeps its position and
+  the selected app when you return to the window, also when an app was added or
+  removed in the meantime.
+- The desktop app no longer offers Update for an app from a local file or
+  Rollback without an older version; both could only fail. The app's page says how
+  to update it and which version a rollback goes back to.
 
 ### Security
 

@@ -58,7 +58,7 @@ pub fn detect(a: &Artifact) -> Result<&'static dyn FormatPlugin> {
     if let Some((_, plugin)) = best {
         return Ok(plugin);
     }
-    let head = read_head(&a.path, 8)?;
+    let head = read_head(&a.path, 512)?;
     Err(Error::Unsupported(unsupported_name(&head).into()))
 }
 
@@ -67,9 +67,17 @@ fn unsupported_name(head: &[u8]) -> &'static str {
         "zip archive"
     } else if head.starts_with(b"\x7fELF") {
         "plain executable"
+    } else if is_web_page(head) {
+        "web page, not a file to install; use the link of the download itself"
     } else {
         "unknown format"
     }
+}
+
+fn is_web_page(head: &[u8]) -> bool {
+    let start = String::from_utf8_lossy(head).to_ascii_lowercase();
+    let start = start.trim_start_matches('\u{feff}').trim_start();
+    start.starts_with("<!doctype html") || start.starts_with("<html")
 }
 
 /// Reads up to `n` leading bytes of `path`.

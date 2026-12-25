@@ -2,7 +2,7 @@ use super::SourcePlugin;
 use crate::error::{Error, Result};
 use crate::http::Http;
 use crate::model::{Asset, Release, SourceCfg, SourceKind};
-use crate::naming::parse_file_name;
+use crate::naming::file_version;
 
 pub struct UrlSource;
 
@@ -47,7 +47,7 @@ impl SourcePlugin for UrlSource {
             .unwrap_or("")
             .to_string();
         Some(Release {
-            version: parse_file_name(&name).1,
+            version: file_version(&name),
             marker: None,
             assets: vec![Asset {
                 name,

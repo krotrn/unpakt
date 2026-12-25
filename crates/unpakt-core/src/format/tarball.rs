@@ -15,7 +15,7 @@ use crate::desktop::{DesktopEntry, exec_argv0, split_env};
 use crate::error::{Error, Result};
 use crate::launch::is_runner;
 use crate::model::{Artifact, EntryCandidate, ExecKind, FormatKind, Icon, Payload};
-use crate::naming::{parse_file_name, slug};
+use crate::naming::{file_version, has_package_extension, parse_file_name, slug};
 
 const MAX_DESKTOP_BYTES: u64 = 256 * 1024;
 const MAX_ICON_BYTES: u64 = 8 * 1024 * 1024;
@@ -65,7 +65,14 @@ impl FormatPlugin for Tarball {
             .filter_map(|r| rel(r).map(|p| (p, r)))
             .collect();
 
-        let (file_app, version) = parse_file_name(&a.file_name);
+        // A name such as `latest` says nothing about the app; its top folder may.
+        let told = has_package_extension(&a.file_name);
+        let folder = strip_prefix.as_ref().map(|p| p.to_string_lossy());
+        let folder = folder.filter(|name| !told && names_an_app(name));
+        let (file_app, mut version) = match &folder {
+            Some(folder) => parse_file_name(folder),
+            None => (parse_file_name(&a.file_name).0, file_version(&a.file_name)),
+        };
         let mut warnings = Vec::new();
 
         let desktop_text = items.iter().find_map(|(p, r)| match &r.kind {
@@ -80,7 +87,7 @@ impl FormatPlugin for Tarball {
             }
         }
         let desktop = desktop_entry.as_ref().and(desktop_text);
-        let name = desktop_entry
+        let mut name = desktop_entry
             .as_ref()
             .and_then(|d| d.get("Name"))
             .filter(|n| !n.trim().is_empty())
@@ -107,6 +114,11 @@ impl FormatPlugin for Tarball {
         {
             prefer_program(&items, &mut entries, &program);
             sort_candidates(&mut entries);
+        }
+
+        if !told && folder.is_none() && desktop_entry.is_none() {
+            let program = entries[0].path.file_name().unwrap_or_default();
+            (name, version) = parse_file_name(&program.to_string_lossy());
         }
 
         let icon_path = find_icon(
@@ -137,6 +149,17 @@ impl FormatPlugin for Tarball {
             package: None,
         })
     }
+}
+
+/// Whether a folder name says more than where files go or which system they are for.
+fn names_an_app(folder: &str) -> bool {
+    const SAY_NOTHING: [&str; 16] = [
+        "usr", "opt", "bin", "app", "dist", "build", "release", "package", "output", "linux",
+        "amd64", "x64", "x86", "64", "aarch64", "arm64",
+    ];
+    !slug(folder)
+        .split('-')
+        .all(|word| SAY_NOTHING.contains(&word))
 }
 
 /// The best of the sorted `entries` with the file name of a desktop `Exec`

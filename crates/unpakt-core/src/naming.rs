@@ -74,6 +74,13 @@ pub fn parse_file_name(name: &str) -> (String, Option<String>) {
     (app, version)
 }
 
+/// The version in the name of an app's file. A name that does not say what the
+/// file is, like the end of many download links, can hold any number.
+pub(crate) fn file_version(name: &str) -> Option<String> {
+    let clear = has_package_extension(name);
+    clear.then(|| parse_file_name(name).1).flatten()
+}
+
 /// Lowercase ASCII identifier: runs of other characters become `-`.
 pub fn slug(name: &str) -> String {
     let mut out = String::with_capacity(name.len());

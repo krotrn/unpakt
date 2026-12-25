@@ -67,10 +67,15 @@ pub fn native_install_hint(family: PackageFamily, file: &Path) -> String {
 /// The hint for a package that lives at `url` and is not on disk yet: where to
 /// get it, then the command to run on the downloaded file.
 pub fn native_download_hint(family: PackageFamily, url: &str, file_name: &str) -> String {
-    let local = format!("./{file_name}");
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let rename = if path.ends_with(&format!("/{file_name}")) {
+        String::new()
+    } else {
+        format!(" as {file_name}")
+    };
     format!(
-        "Download {url}, then run: {}",
-        install_command(family, &local)
+        "Download {url}{rename}, then run: {}",
+        install_command(family, &format!("./{file_name}"))
     )
 }
 
@@ -233,5 +238,18 @@ mod tests {
             "/dev/sda / ext4 rw,errors=remount-ro 0 0\n"
         ));
         assert!(!root_is_readonly("/dev/sda / ext4 rw,noatime 0 0\n"));
+    }
+
+    #[test]
+    fn the_download_hint_says_what_to_call_the_file() {
+        let hint = |url| native_download_hint(PackageFamily::Deb, url, "a.deb");
+        assert_eq!(
+            hint("https://h/a.deb?x=1"),
+            "Download https://h/a.deb?x=1, then run: sudo apt install ./a.deb"
+        );
+        assert_eq!(
+            hint("https://h/latest"),
+            "Download https://h/latest as a.deb, then run: sudo apt install ./a.deb"
+        );
     }
 }

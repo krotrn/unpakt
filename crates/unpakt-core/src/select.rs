@@ -27,6 +27,8 @@ const REJECTED_SUFFIXES: [&str; 11] = [
 
 const REJECTED_NAME_PARTS: [&str; 2] = ["sha256sums", "checksums"];
 
+/// Names of other systems. A tarball with one is for that system, unless it says
+/// Linux as well; every other format exists on Linux only.
 const OTHER_OS_TOKENS: [&str; 9] = [
     "windows", "win32", "win64", "darwin", "macos", "osx", "apple", "android", "freebsd",
 ];
@@ -46,6 +48,12 @@ const NOT_THE_APP_TOKENS: [&str; 8] = [
     "dbg",
     "dbgsym",
 ];
+
+/// Where the ELF header field for the processor ends, and its values.
+pub(crate) const ELF_MACHINE_END: usize = 20;
+const ELF_I386: u16 = 3;
+const ELF_X86_64: u16 = 62;
+const ELF_AARCH64: u16 = 183;
 
 /// Puts an asset behind every one that is not doubtful.
 const DOUBTFUL_PENALTY: i32 = 100;
@@ -133,14 +141,11 @@ fn score_among(
         return None;
     }
     let tokens = tokens(&lower);
-    if tokens.iter().any(|t| OTHER_OS_TOKENS.contains(&t.as_str()))
-        || has_foreign_arch(&tokens, &host.arch)
-    {
-        return None;
-    }
-
     let kind = asset_format(name)?;
-    if format.is_some_and(|f| f != kind) {
+    if has_foreign_arch(&tokens, &host.arch)
+        || names_other_system(&tokens, kind)
+        || format.is_some_and(|f| f != kind)
+    {
         return None;
     }
     let mut score = match kind {
@@ -174,7 +179,7 @@ fn score_among(
     }
     // Every other format exists on Linux only.
     let other_os = kind == FormatKind::Tarball && !linux && doubtful(&MAYBE_OTHER_OS_TOKENS);
-    if other_os || doubtful(&NOT_THE_APP_TOKENS) {
+    if other_os || doubtful(&OTHER_OS_TOKENS) || doubtful(&NOT_THE_APP_TOKENS) {
         score -= DOUBTFUL_PENALTY;
     }
     Some(score)
@@ -197,6 +202,7 @@ pub fn choose<'a>(
         .collect();
     let shared: Vec<&str> = MAYBE_OTHER_OS_TOKENS
         .into_iter()
+        .chain(OTHER_OS_TOKENS)
         .chain(NOT_THE_APP_TOKENS)
         .filter(|word| names.iter().all(|n| n.iter().any(|t| t == word)))
         .collect();
@@ -259,6 +265,50 @@ fn tokens(lower: &str) -> Vec<String> {
 }
 
 /// True when a token names an architecture other than the host's.
+fn names_other_system(tokens: &[String], kind: FormatKind) -> bool {
+    kind == FormatKind::Tarball
+        // `aarch64-linux-android` is Android.
+        && !tokens.iter().enumerate().any(|(i, t)| {
+            let next = tokens.get(i + 1);
+            t == "linux" && next.is_none_or(|t| !t.starts_with("android"))
+        })
+        && tokens.iter().any(|t| OTHER_OS_TOKENS.contains(&t.as_str()))
+}
+
+/// Refuses a single file whose name says it is for another processor. Nothing
+/// else in its name matters: whoever gave it to unpakt has chosen it.
+pub(crate) fn check_processor(name: &str, host: &Host) -> Result<()> {
+    let tokens = tokens(&name.to_ascii_lowercase());
+    let ours = |t: &String| host.arch.aliases().contains(&t.as_str());
+    if has_foreign_arch(&tokens, &host.arch) && !tokens.iter().any(ours) {
+        return Err(other_processor(name));
+    }
+    Ok(())
+}
+
+/// Refuses an executable, whose first bytes are `head`, for another processor.
+pub(crate) fn check_machine(name: &str, head: &[u8], host: &Host) -> Result<()> {
+    // Some builders leave the field empty; x86_64 can run 32-bit programs too.
+    let runs: &[u16] = match host.arch {
+        Arch::X86_64 => &[0, ELF_X86_64, ELF_I386],
+        Arch::Aarch64 => &[0, ELF_AARCH64],
+        Arch::Other(_) => return Ok(()),
+    };
+    match head {
+        [.., low, high] if head.len() == ELF_MACHINE_END => {
+            if !runs.contains(&u16::from_le_bytes([*low, *high])) {
+                return Err(other_processor(name));
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn other_processor(name: &str) -> Error {
+    Error::Unsupported(format!("{name} is for another processor"))
+}
+
 fn has_foreign_arch(tokens: &[String], host_arch: &Arch) -> bool {
     let host_aliases = host_arch.aliases();
     let host_name = match host_arch {
@@ -385,6 +435,43 @@ mod tests {
             choose(&list, &host_of("arch"), None, None).unwrap().name,
             "app-1.0.x86_64.rpm"
         );
+    }
+
+    #[test]
+    fn other_systems_in_the_name_of_a_linux_app() {
+        let pick = |names: &[&str]| {
+            choose(&assets(names), &x86_host(), None, None).map(|a| a.name.clone())
+        };
+        for name in [
+            "android-file-transfer-x86_64.AppImage",
+            "android-messages_1.0_amd64.deb",
+            "android-studio-1.0-linux.tar.gz",
+        ] {
+            assert_eq!(pick(&[name]).unwrap(), name);
+        }
+        for name in [
+            "tool-darwin-amd64.tar.gz",
+            "tool-android.tar.gz",
+            "tool-x86_64-linux-android.tar.gz",
+        ] {
+            assert!(pick(&[name]).is_err(), "{name}");
+        }
+        // The plain build still comes first.
+        assert_eq!(
+            pick(&["cc-to-windows-linux-amd64.tar.gz", "cc-amd64.tar.gz"]).unwrap(),
+            "cc-amd64.tar.gz"
+        );
+    }
+
+    #[test]
+    fn the_header_of_an_executable_names_its_processor() {
+        let runs = |machine: u16| {
+            let mut head = [0; ELF_MACHINE_END];
+            head[18..].copy_from_slice(&machine.to_le_bytes());
+            check_machine("a", &head, &x86_host()).is_ok()
+        };
+        assert!(runs(0) && runs(ELF_X86_64) && runs(ELF_I386));
+        assert!(!runs(ELF_AARCH64) && !runs(243));
     }
 
     #[test]

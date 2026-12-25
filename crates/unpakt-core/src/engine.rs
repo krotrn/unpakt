@@ -18,8 +18,8 @@ use crate::cancel::Cancel;
 use crate::compat::{Verdict, check as check_compat};
 use crate::desktop::{DesktopEntry, exec_argv0};
 use crate::error::{Error, IoResultExt, Result};
-use crate::format::detect;
 use crate::format::package::resolve_in_payload;
+use crate::format::{detect, read_head};
 use crate::host::{Host, native_download_hint, native_install_hint};
 use crate::http::Http;
 use crate::integrate::{
@@ -36,14 +36,16 @@ use crate::model::{
     Artifact, Asset, EntryCandidate, FormatKind, Icon, PackageFamily, Payload, PayloadIndex,
     Release, SourceCfg, SourceKind,
 };
-use crate::naming::{derive_id, slug, validate_command, version_label};
+use crate::naming::{
+    derive_id, file_version, has_package_extension, slug, validate_command, version_label,
+};
 use crate::packagekit::dbus::Dbus;
 use crate::packagekit::journal::{NativeJournal, recover_native};
 use crate::packagekit::{PackageKit, Unavailable};
 use crate::progress::{Progress, ProgressFn};
 use crate::recover::{Recovered, done_journals, journals, recover};
 use crate::search::{self, SearchResults};
-use crate::select::choose;
+use crate::select::{ELF_MACHINE_END, check_machine, check_processor, choose};
 use crate::source::{latest, resolve, to_download};
 use crate::version::is_newer;
 use crate::{Layout, Txn};
@@ -442,6 +444,29 @@ fn already_installed(app: &AppRecord, p: &InstallPlan) -> Error {
     ))
 }
 
+/// The version that names say the file behind a direct URL has. A link that does
+/// not end in a file name can hold any number, so there the file itself decides;
+/// a package is then labelled by its own version and content.
+fn named_version(release: &Release, artifact: &Artifact, payload: &Payload) -> Option<String> {
+    let linked = release.assets.first();
+    if linked.is_some_and(|a| has_package_extension(&a.name)) {
+        return release.version.clone();
+    }
+    if payload.package.is_some() {
+        return None;
+    }
+    file_version(&artifact.file_name).or_else(|| payload.version.clone())
+}
+
+/// The file name extension that package managers expect.
+fn package_extension(format: FormatKind) -> Option<&'static str> {
+    match format {
+        FormatKind::Deb => Some(".deb"),
+        FormatKind::Rpm => Some(".rpm"),
+        _ => None,
+    }
+}
+
 /// The options of [`package_options`].
 const PACKAGE_OPTIONS: [&str; 3] = ["entry", "pattern", "format"];
 
@@ -773,7 +798,8 @@ impl Engine {
         p: &InstallPlan,
     ) -> Result<String> {
         let label = &p.plan.label;
-        let named = app.source.kind == SourceKind::DirectUrl && release.version.is_some();
+        let named = app.source.kind == SourceKind::DirectUrl
+            && named_version(release, &p.plan.artifact, &p.plan.payload).is_some();
         let rebuilt = (p.marker.is_some() && p.marker != current.marker)
             || current.label.starts_with(&format!("{label}+"));
         if !named || !rebuilt {
@@ -906,8 +932,11 @@ impl Engine {
         let file = Url::parse(url)
             .ok()
             .and_then(|u| {
-                u.path_segments()
-                    .and_then(|mut s| s.next_back().map(String::from))
+                let name = u.path_segments()?.next_back()?.to_string();
+                // Some links have no file name; the site says as much.
+                Some(name)
+                    .filter(|n| !n.is_empty())
+                    .or_else(|| u.host_str().map(String::from))
             })
             .unwrap_or_default();
         // At most one event per interval, plus the last chunk's.
@@ -945,6 +974,20 @@ impl Engine {
         pattern: Option<&Regex>,
         format: Option<FormatKind>,
     ) -> Result<Fetched> {
+        if source.kind != SourceKind::Github
+            && let [only] = release.assets.as_slice()
+        {
+            check_processor(&only.name, &self.host)?;
+            let fetched = self.fetch(source, only.clone())?;
+            let names = [&only.name, &fetched.artifact.file_name];
+            if pattern.is_some_and(|p| !names.iter().any(|name| p.is_match(name))) {
+                return Err(Error::NotFound(format!(
+                    "{} does not match --pattern",
+                    fetched.artifact.file_name
+                )));
+            }
+            return Ok(fetched);
+        }
         let mut source_found = false;
         loop {
             let asset = match choose(&release.assets, &self.host, pattern, format) {
@@ -969,16 +1012,33 @@ impl Engine {
             SourceKind::DirectUrl => self.download_asset(&asset.url)?,
         };
         let download = self.download_guard(&path);
-        let artifact = Artifact {
+        let mut artifact = Artifact {
             file_name: path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             path,
         };
+        if source.kind == SourceKind::DirectUrl {
+            check_processor(&artifact.file_name, &self.host)?;
+        }
         self.emit(Progress::Inspecting);
         self.cancel.check()?;
-        let payload = detect(&artifact)?.inspect(&artifact, &self.cancel)?;
+        let format = detect(&artifact)?;
+        if source.kind == SourceKind::DirectUrl
+            && let Some(extension) = package_extension(format.kind())
+            && !artifact.file_name.ends_with(extension)
+        {
+            let file_name = artifact.file_name + extension;
+            let path = artifact.path.with_file_name(&file_name);
+            std::fs::rename(&artifact.path, &path).at(&artifact.path)?;
+            artifact = Artifact { path, file_name };
+        }
+        if format.kind() == FormatKind::AppImage {
+            let head = read_head(&artifact.path, ELF_MACHINE_END)?;
+            check_machine(&artifact.file_name, &head, &self.host)?;
+        }
+        let payload = format.inspect(&artifact, &self.cancel)?;
         Ok(Fetched {
             asset,
             artifact,
@@ -1050,10 +1110,11 @@ impl Engine {
         };
 
         let label_version = match source.kind {
-            SourceKind::LocalFile => payload.version.as_deref(),
-            SourceKind::DirectUrl | SourceKind::Github => release.version.as_deref(),
+            SourceKind::LocalFile => payload.version.clone(),
+            SourceKind::DirectUrl => named_version(&release, &artifact, &payload),
+            SourceKind::Github => release.version.clone(),
         };
-        let mut label = match (label_version, payload.version.as_deref()) {
+        let mut label = match (label_version.as_deref(), payload.version.as_deref()) {
             (Some(v), _) => version_label(v),
             // A download without a version in its name: the content hash tells
             // rebuilds apart, the package's own version makes it readable.
@@ -1110,7 +1171,7 @@ impl Engine {
             .filter(|meta| Some(meta.family) == self.host.family())
             .map(|meta| match source.kind {
                 SourceKind::LocalFile => native_install_hint(meta.family, &canonical),
-                _ => native_download_hint(meta.family, &asset.url, &asset.name),
+                _ => native_download_hint(meta.family, &asset.url, &artifact.file_name),
             });
         let same_family = payload
             .package
@@ -1123,13 +1184,23 @@ impl Engine {
                 .package
                 .as_ref()
                 .is_some_and(|meta| meta.family != PackageFamily::Pacman);
-        let native =
-            pk_family && !opts.extract && !self.host.immutable_root && self.packagekit_ready();
+        // Package managers go by the extension of a local file.
+        let lacks_extension = package_extension(payload.format)
+            .filter(|_| source.kind == SourceKind::LocalFile)
+            .filter(|extension| !artifact.file_name.ends_with(extension));
+        let native_hint = native_hint.filter(|_| lacks_extension.is_none());
+        let native = pk_family
+            && lacks_extension.is_none()
+            && !opts.extract
+            && !self.host.immutable_root
+            && self.packagekit_ready();
         let native_skipped = (same_family && !native && !opts.extract).then(|| {
             if self.host.immutable_root {
                 "the system is image-based".to_string()
             } else if !pk_family {
                 "PackageKit cannot install local pacman packages".to_string()
+            } else if let Some(extension) = lacks_extension {
+                format!("the file name does not end in {extension}")
             } else {
                 "PackageKit is not available".to_string()
             }

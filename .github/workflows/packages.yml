@@ -60,6 +60,16 @@ jobs:
           desktop-file-validate /usr/share/applications/io.github.krotrn.Unpakt.desktop
           appstreamcli validate --no-net /usr/share/metainfo/io.github.krotrn.Unpakt.metainfo.xml
 
+      # namcap succeeds whatever it finds, so look for what it says.
+      - name: Every dependency is declared
+        run: |
+          pacman -S --noconfirm --needed namcap
+          namcap -m packaging/arch/out/*.pkg.tar.zst | tee namcap.txt
+          if grep -E ' dependency-(detected-not-included|implicitly-satisfied) ' namcap.txt; then
+            echo "::error::Add these packages to depends in packaging/arch/PKGBUILD"
+            exit 1
+          fi
+
       - name: Desktop app starts
         run: |
           pacman -S --noconfirm --needed python xorg-server-xvfb xorg-xwininfo dbus imagemagick ttf-dejavu

@@ -132,7 +132,7 @@ fn id_falls_back_to_the_file_name() {
     let tmp = tempfile::tempdir().unwrap();
     let tarball = build_tarball(
         tmp.path(),
-        "WeChat-4.0-linux-x86_64.tar.gz",
+        &format!("WeChat-4.0-linux-{}.tar.gz", std::env::consts::ARCH),
         Comp::Gz,
         &[
             E::File("wechat", ELF, 0o755),

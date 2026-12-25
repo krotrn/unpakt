@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/krotrn/unpakt/main/get.sh | sh
 #
 # With a graphical session:
-#   Arch and derivatives: the unpakt pacman repository.
+#   Arch and derivatives (x86_64): the unpakt pacman repository.
 #   Debian 13+ / Ubuntu 24.04+ and derivatives: the latest release's .deb.
 #   Fedora, openSUSE and derivatives: the latest release's .rpm, unless you
 #     already have unpakt in ~/.local/bin or /usr/local/bin.
@@ -33,6 +33,7 @@ LATEST="https://github.com/$REPO/releases/latest/download"
 ARCH_REPO="https://github.com/$REPO/releases/download/arch-repo"
 OS_RELEASE=${UNPAKT_OS_RELEASE:-/etc/os-release}  # tests point this at fixtures
 GLIBC=${UNPAKT_GLIBC:-}                            # tests set the glibc version
+MACHINE=${UNPAKT_MACHINE:-$(uname -m)}               # tests set the processor
 MIN_GLIBC=2.39                                     # what the .deb, .rpm and AppImage are built against
 
 DRY_RUN=0
@@ -187,9 +188,13 @@ install_arch() {
 
 install_deb() {  # the latest release's .deb
     need_root_for_package deb_installed || return 1
-    deb=$(release_asset '^unpakt_.*_amd64\.deb$' unpakt_VERSION-1_amd64.deb) || return 1
+    case $MACHINE in
+        aarch64) deb_arch=arm64 ;;
+        *) deb_arch=amd64 ;;
+    esac
+    deb=$(release_asset "^unpakt_.*_${deb_arch}[.]deb\$" "unpakt_VERSION-1_$deb_arch.deb") || return 1
     if [ -z "$deb" ]; then
-        say "!" "The latest release has no .deb"
+        say "!" "The latest release has no .deb for $deb_arch"
         return 1
     fi
     download "$deb" || return 1
@@ -199,9 +204,9 @@ install_deb() {  # the latest release's .deb
 
 install_rpm_file() {  # install_rpm_file <family>: the latest release's .rpm
     need_root || return 1
-    rpm=$(release_asset '^unpakt-.*\.x86_64\.rpm$' unpakt-VERSION-1.x86_64.rpm) || return 1
+    rpm=$(release_asset "^unpakt-.*[.]${MACHINE}[.]rpm\$" "unpakt-VERSION-1.$MACHINE.rpm") || return 1
     if [ -z "$rpm" ]; then
-        say "!" "The latest release has no .rpm"
+        say "!" "The latest release has no .rpm for $MACHINE"
         return 1
     fi
     download "$rpm" || return 1
@@ -239,14 +244,14 @@ prefix() {  # where the AppImage and the command line go: per user, or /usr/loca
 
 install_appimage() {  # the latest release's AppImage, with commands and a launcher entry
     prefix
-    image=$(release_asset '^unpakt-.*-x86_64\.AppImage$' unpakt-VERSION-x86_64.AppImage) || return 1
+    image=$(release_asset "^unpakt-.*-${MACHINE}[.]AppImage\$" "unpakt-VERSION-$MACHINE.AppImage") || return 1
     if [ -z "$image" ]; then
-        say "!" "The latest release has no AppImage"
+        say "!" "The latest release has no AppImage for $MACHINE"
         return 1
     fi
     download "$image" || return 1
     version=${image#unpakt-}
-    version=${version%-x86_64.AppImage}
+    version=${version%-"$MACHINE".AppImage}
     run mkdir -p "$LIB" "$BIN" "$SHARE/applications" "$SHARE/icons/hicolor/scalable/apps"
     run install -m 755 "$TMP/$image" "$LIB/unpakt.AppImage"
     # The AppImage runs the command line when it is called as `unpakt`.
@@ -282,9 +287,9 @@ EOF
 
 install_cli() {  # the latest release's static command-line binary
     prefix
-    bin=$(release_asset '^unpakt-.*-x86_64-linux-musl$' unpakt-VERSION-x86_64-linux-musl) ||
+    bin=$(release_asset "^unpakt-.*-$MACHINE-linux-musl\$" "unpakt-VERSION-$MACHINE-linux-musl") ||
         die "Could not reach the latest release on GitHub."
-    [ -n "$bin" ] || die "The latest release has no command-line binary."
+    [ -n "$bin" ] || die "The latest release has no command-line binary for $MACHINE."
     download "$bin" || die "Could not download $bin."
     run mkdir -p "$BIN"
     run install -m 755 "$TMP/$bin" "$BIN/unpakt"
@@ -344,10 +349,11 @@ source_install() {  # the latest release's source tree, built and installed by i
         die "Building from source needs Rust 1.93 or newer: install it from https://rustup.rs and run this again."
     fi
     source_deps "$1"
-    bin=$(release_asset '^unpakt-.*-x86_64-linux-musl$' unpakt-VERSION-x86_64-linux-musl) ||
+    # Only names the version, so the one for any processor will do.
+    bin=$(release_asset '^unpakt-.*-linux-musl$' "unpakt-VERSION-$MACHINE-linux-musl") ||
         die "Could not reach the latest release on GitHub."
     version=${bin#unpakt-}
-    version=${version%-x86_64-linux-musl}
+    version=${version%-*-linux-musl}
     [ -n "$version" ] || die "Could not find the latest release."
     set --
     want_gui || set -- --cli-only
@@ -378,7 +384,10 @@ main() {
     done
 
     [ "$(uname -s)" = Linux ] || [ "$DRY_RUN" = 1 ] || die "unpakt runs on Linux only."
-    [ "$(uname -m)" = x86_64 ] || [ "$DRY_RUN" = 1 ] || die "unpakt is built for x86_64 only."
+    case $MACHINE in
+        x86_64 | aarch64) ;;
+        *) [ "$DRY_RUN" = 1 ] || die "unpakt is built for x86_64 and aarch64 only." ;;
+    esac
 
     if [ -r "$OS_RELEASE" ]; then
         # shellcheck disable=SC1090
@@ -402,6 +411,8 @@ main() {
     say "→" "Installing unpakt for ${PRETTY_NAME:-$distro} ($gui_note)"
 
     if want_gui; then
+        # The pacman repository is for x86_64 only, like Arch itself.
+        [ "$distro-$MACHINE" != arch-aarch64 ] || distro=other
         case $distro in
             arch) install_arch ;;
             debian) install_deb ;;

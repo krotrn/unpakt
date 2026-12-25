@@ -1,4 +1,5 @@
 use std::fs::File;
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
@@ -494,7 +495,7 @@ fn remove_reports_waiting_for_lock() {
 
     let held =
         unpakt_core::lock::acquire(&tmp.path().join(".local/share/unpakt/lock"), || {}).unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_unpakt"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_unpakt"))
         .env_clear()
         .env("UNPAKT_ROOT", tmp.path())
         .env("UNPAKT_PACKAGEKIT", "0")
@@ -506,11 +507,17 @@ fn remove_reports_waiting_for_lock() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    // Held until it says so: how long it takes to start depends on the machine.
+    let mut messages = std::io::BufReader::new(child.stderr.take().unwrap()).lines();
+    let waiting = messages
+        .by_ref()
+        .map(Result::unwrap)
+        .any(|line| line.contains("waiting for another unpakt operation to finish…"));
     drop(held);
+    let rest: Vec<String> = messages.map(Result::unwrap).collect();
     let out = child.wait_with_output().unwrap();
-    assert!(out.status.success(), "{}", stderr(&out));
-    assert!(stderr(&out).contains("waiting for another unpakt operation to finish…"));
+    assert!(waiting, "{rest:?}");
+    assert!(out.status.success(), "{rest:?}");
 }
 
 #[test]
@@ -771,6 +778,7 @@ fn a_full_disk_is_an_error_but_does_not_stop_a_change() {
 // ── unpakt self ──────────────────────────────────────────────────────────────
 
 const NEW_VERSION: &str = "99.0.0";
+const ARCH: &str = std::env::consts::ARCH;
 
 type ServedFiles = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
@@ -815,7 +823,7 @@ fn serve_shared(files: ServedFiles) -> String {
 fn release_server(body: &[u8], sum: Option<String>) -> String {
     use sha2::{Digest, Sha256};
 
-    let name = format!("unpakt-{NEW_VERSION}-x86_64-linux-musl");
+    let name = format!("unpakt-{NEW_VERSION}-{ARCH}-linux-musl");
     let sum = sum.unwrap_or_else(|| hex::encode(Sha256::digest(body)));
     serve(vec![
         (
@@ -961,9 +969,9 @@ fn self_update_and_uninstall_of_an_rpm_go_through_the_package_manager() {
     let tmp = tempfile::tempdir().unwrap();
     let exe = install_binary_copy(tmp.path());
     fake_rpm_system(exe.parent().unwrap());
-    let rpm = format!("unpakt-{NEW_VERSION}-1.x86_64.rpm");
+    let rpm = format!("unpakt-{NEW_VERSION}-1.{ARCH}.rpm");
     let sums = format!(
-        "{}  unpakt-{NEW_VERSION}-x86_64-linux-musl\n{}  {rpm}\n",
+        "{}  unpakt-{NEW_VERSION}-{ARCH}-linux-musl\n{}  {rpm}\n",
         "0".repeat(64),
         hex::encode(Sha256::digest(b"new package"))
     );

@@ -13,13 +13,14 @@ GET = Path(__file__).resolve().parents[2] / "get.sh"
 
 @unittest.skipUnless(shutil.which("sh"), "needs a POSIX shell")
 class GetScriptTests(unittest.TestCase):
-    def dry_run(self, os_release, *args, display=False, glibc="2.41"):
+    def dry_run(self, os_release, *args, display=False, glibc="2.41", machine="x86_64"):
         with tempfile.NamedTemporaryFile("w", suffix="os-release") as f:
             f.write(os_release)
             f.flush()
             env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
             env["UNPAKT_OS_RELEASE"] = f.name
             env["UNPAKT_GLIBC"] = glibc
+            env["UNPAKT_MACHINE"] = machine
             env["HOME"] = "/home/u"
             env.pop("XDG_DATA_HOME", None)
             env.pop("XDG_CONFIG_HOME", None)
@@ -55,6 +56,29 @@ class GetScriptTests(unittest.TestCase):
                         f"sudo {install} /unpakt-VERSION-1.x86_64.rpm",
                     ],
                 )
+
+    def test_arm64_gets_the_files_for_arm64(self):
+        for os_release, display, files in (
+            ("ID=debian\n", True, ["unpakt_VERSION-1_arm64.deb"]),
+            ("ID=fedora\n", True, ["unpakt-VERSION-1.aarch64.rpm"]),
+            ("ID=void\n", True, ["unpakt-VERSION-aarch64.AppImage"]),
+            # The pacman repository has packages for x86_64 only, like Arch itself.
+            ("ID=archarm\nID_LIKE=arch\n", True, ["unpakt-VERSION-aarch64.AppImage"]),
+            ("ID=debian\n", False, ["unpakt-VERSION-aarch64-linux-musl"]),
+        ):
+            with self.subTest(os_release, display=display):
+                commands = self.dry_run(os_release, display=display, machine="aarch64")
+                downloads = [c.split()[-1] for c in commands if c.startswith("download and verify")]
+                self.assertEqual(downloads, files)
+                self.assertNotIn("x86_64", " ".join(commands))
+                self.assertNotIn("pacman", " ".join(commands))
+
+    def test_other_processors_are_refused(self):
+        result = subprocess.run(
+            ["sh", str(GET)], env={**os.environ, "UNPAKT_MACHINE": "riscv64"}, capture_output=True, text=True, check=False
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("x86_64 and aarch64", result.stderr)
 
     def test_other_distributions_get_the_appimage_for_the_user(self):
         commands = self.dry_run("ID=void\n", display=True)

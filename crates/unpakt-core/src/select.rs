@@ -4,7 +4,7 @@ use regex::Regex;
 
 use crate::error::{Error, Result};
 use crate::host::Host;
-use crate::model::{Arch, Asset, FormatKind};
+use crate::model::{Arch, Asset, FormatKind, NEUTRAL_ARCHES};
 
 const TARBALL_SUFFIXES: [&str; 8] = [
     ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.zst", ".tar.bz2", ".tbz2", ".tar",
@@ -57,6 +57,10 @@ const ELF_AARCH64: u16 = 183;
 
 /// Puts an asset behind every one that is not doubtful.
 const DOUBTFUL_PENALTY: i32 = 100;
+
+/// Puts an asset that names no processor behind every build for this one, where
+/// it is most likely for another: more than an AppImage is ahead of a package.
+const UNNAMED_ARCH_PENALTY: i32 = 35;
 
 const OTHER_ARCH_TOKENS: &[&str] = &[
     "i386",
@@ -158,14 +162,14 @@ fn score_among(
     // rejected above, so an arch token must not lift a package over an AppImage
     // or tarball.
     let is_package = kind.family().is_some();
-    if !is_package
-        && host
-            .arch
-            .aliases()
-            .iter()
-            .any(|alias| tokens.iter().any(|t| t.as_str() == *alias))
-    {
+    let names_any = |words: &[&str]| tokens.iter().any(|t| words.contains(&t.as_str()));
+    let names_host = names_any(host.arch.aliases());
+    if names_host && !is_package {
         score += 40;
+    }
+    // Releases leave the processor out when it is the usual one, x86_64.
+    if host.arch != Arch::X86_64 && !names_host && !names_any(&NEUTRAL_ARCHES) {
+        score -= UNNAMED_ARCH_PENALTY;
     }
     let linux = tokens.iter().any(|t| t == "linux");
     let doubtful = |list: &[&str]| {
@@ -360,6 +364,49 @@ mod tests {
             os_id: Some(os_id.to_string()),
             ..x86_host()
         }
+    }
+
+    #[test]
+    fn on_arm_an_asset_that_names_no_processor_comes_last() {
+        let pick = |os_id: &str, names: &[&str]| {
+            let arm = Host {
+                arch: Arch::Aarch64,
+                ..host_of(os_id)
+            };
+            choose(&assets(names), &arm, None, None)
+                .unwrap()
+                .name
+                .clone()
+        };
+        for os_id in ["ubuntu", "fedora", "arch"] {
+            for arm_build in [
+                "app_1.0_arm64.deb",
+                "app-1.0.aarch64.rpm",
+                "app-1.0-linux-arm64.tar.gz",
+                "App-1.0-arm64.AppImage",
+            ] {
+                for unnamed in ["App-1.0.AppImage", "app-linux64.tar.gz", "app.deb"] {
+                    let names = [unnamed, arm_build, "app_1.0_amd64.deb"];
+                    assert_eq!(pick(os_id, &names), arm_build, "{os_id}: {names:?}");
+                }
+            }
+        }
+        // A package for every processor is as good as one for this one.
+        assert_eq!(
+            pick("ubuntu", &["App-1.0.AppImage", "app_1.0_all.deb"]),
+            "app_1.0_all.deb"
+        );
+        // It may still be the right one, and beats what isn't the app.
+        assert_eq!(
+            pick("ubuntu", &["app-1.0-arm64-debug.deb", "App-1.0.AppImage"]),
+            "App-1.0.AppImage"
+        );
+        // Most releases that name no processor are for x86_64.
+        let names = assets(&["app_1.0_amd64.deb", "App-1.0.AppImage"]);
+        assert_eq!(
+            choose(&names, &host_of("ubuntu"), None, None).unwrap().name,
+            "App-1.0.AppImage"
+        );
     }
 
     #[test]

@@ -317,14 +317,45 @@ fn parse_sums(text: &str) -> Vec<Sum> {
         .collect()
 }
 
-/// The release version named by the static binary in `sums`.
+/// The names of the files in release `version` for processor `arch`, called as
+/// in `std::env::consts::ARCH`.
+struct ReleaseFiles<'a> {
+    version: &'a Version,
+    arch: &'a str,
+}
+
+impl ReleaseFiles<'_> {
+    fn binary(&self) -> String {
+        format!("unpakt-{}-{}-linux-musl", self.version, self.arch)
+    }
+
+    fn appimage(&self) -> String {
+        format!("unpakt-{}-{}.AppImage", self.version, self.arch)
+    }
+
+    fn rpm(&self) -> String {
+        format!("unpakt-{}-1.{}.rpm", self.version, self.arch)
+    }
+
+    fn deb(&self) -> String {
+        let arch = match self.arch {
+            "x86_64" => "amd64",
+            "aarch64" => "arm64",
+            other => other,
+        };
+        format!("unpakt_{}-1_{arch}.deb", self.version)
+    }
+}
+
+/// The release version named by a static binary in `sums`, for any processor.
 fn latest_version(sums: &[Sum]) -> Option<Version> {
     sums.iter().find_map(|s| {
-        let v = s
+        let (version, _arch) = s
             .file
             .strip_prefix("unpakt-")?
-            .strip_suffix("-x86_64-linux-musl")?;
-        Version::parse(v).ok()
+            .strip_suffix("-linux-musl")?
+            .rsplit_once('-')?;
+        Version::parse(version).ok()
     })
 }
 
@@ -377,8 +408,11 @@ impl Latest {
         Ok(download.path)
     }
 
-    fn binary_name(&self) -> String {
-        format!("unpakt-{}-x86_64-linux-musl", self.version)
+    fn files(&self) -> ReleaseFiles<'_> {
+        ReleaseFiles {
+            version: &self.version,
+            arch: std::env::consts::ARCH,
+        }
     }
 }
 
@@ -630,7 +664,7 @@ fn update(check: bool, yes: bool) -> Result<()> {
             run_inherited(privileged("pacman").args(["-Syu", "--noconfirm", "unpakt"]))?;
         }
         Route::Deb => {
-            let deb = format!("unpakt_{version}-1_amd64.deb");
+            let deb = latest.files().deb();
             let path = latest.fetch_asset(&http, &repo, &deb, tmp.path())?;
             fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
             if !yes {
@@ -641,7 +675,7 @@ fn update(check: bool, yes: bool) -> Result<()> {
         }
         Route::Rpm => {
             let tool = system_rpm_tool()?;
-            let rpm = format!("unpakt-{version}-1.x86_64.rpm");
+            let rpm = latest.files().rpm();
             let path = latest.fetch_asset(&http, &repo, &rpm, tmp.path())?;
             if !yes {
                 confirm(
@@ -659,7 +693,7 @@ fn update(check: bool, yes: bool) -> Result<()> {
                     &format!("Replace {} with `sudo install`?", path.display()),
                 )?;
             }
-            let name = format!("unpakt-{version}-x86_64.AppImage");
+            let name = latest.files().appimage();
             let new = latest.fetch_asset(&http, &repo, &name, tmp.path())?;
             place_file(&new, &path, sudo)?;
             if let Some(scope) = managed {
@@ -675,7 +709,7 @@ fn update(check: bool, yes: bool) -> Result<()> {
                     &format!("Replace {} with `sudo install`?", host.exe.display()),
                 )?;
             }
-            let new = latest.fetch_asset(&http, &repo, &latest.binary_name(), tmp.path())?;
+            let new = latest.fetch_asset(&http, &repo, &latest.files().binary(), tmp.path())?;
             place_file(&new, &host.exe, sudo)?;
             refresh_completions(&host.exe, &host.completion_files(scope));
             say!("updated {} to {version}", host.exe.display());
@@ -1026,10 +1060,43 @@ cc33 *unpakt_0.2.0-1_amd64.deb
         assert_eq!(sums.len(), 3);
         assert_eq!(sums[2].file, "unpakt_0.2.0-1_amd64.deb");
         assert_eq!(latest_version(&sums), Some(Version::new(0, 2, 0)));
+        // A release may one day lack the build for some processor.
+        let arm = parse_sums("aa  unpakt-0.6.0-aarch64-linux-musl\n");
+        assert_eq!(latest_version(&arm), Some(Version::new(0, 6, 0)));
         assert_eq!(latest_version(&parse_sums("aa  something-else\n")), None);
         assert_eq!(
             latest_version(&parse_sums("aa  unpakt-nope-x86_64-linux-musl\n")),
             None
+        );
+    }
+
+    #[test]
+    fn release_files_are_named_for_the_processor() {
+        let version = Version::new(1, 2, 3);
+        let names = |arch| {
+            let files = ReleaseFiles {
+                version: &version,
+                arch,
+            };
+            [files.binary(), files.appimage(), files.rpm(), files.deb()]
+        };
+        assert_eq!(
+            names("x86_64"),
+            [
+                "unpakt-1.2.3-x86_64-linux-musl",
+                "unpakt-1.2.3-x86_64.AppImage",
+                "unpakt-1.2.3-1.x86_64.rpm",
+                "unpakt_1.2.3-1_amd64.deb"
+            ]
+        );
+        assert_eq!(
+            names("aarch64"),
+            [
+                "unpakt-1.2.3-aarch64-linux-musl",
+                "unpakt-1.2.3-aarch64.AppImage",
+                "unpakt-1.2.3-1.aarch64.rpm",
+                "unpakt_1.2.3-1_arm64.deb"
+            ]
         );
     }
 

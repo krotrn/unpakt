@@ -128,7 +128,7 @@ instead of `amd64` for the `.deb`. The pacman repository has x86_64 packages onl
 like Arch Linux itself: on Arch Linux ARM, use the AppImage.
 
 ```sh
-v=0.5.0
+v=0.6.0
 ```
 
 ### Arch Linux and derivatives

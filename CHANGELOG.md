@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-25
+
 unpakt now runs on ARM64 computers too, such as a Raspberry Pi with a 64-bit
 system. Installed apps and their records are kept.
 

@@ -853,7 +853,16 @@ fn run_exe(exe: &Path, root: &Path, repo: Option<&str>, args: &[&str]) -> Output
     if let Some(repo) = repo {
         cmd.env("UNPAKT_REPO_URL", repo);
     }
-    cmd.output().unwrap()
+    loop {
+        match cmd.output() {
+            // Another test that starts a program at the moment `exe` is copied
+            // holds the copy open for writing until its own program runs.
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            out => return out.unwrap(),
+        }
+    }
 }
 
 #[test]

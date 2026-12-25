@@ -56,6 +56,12 @@ chmod 644 "$doc/changelog.gz"
 } | gzip -9n > "$doc/changelog.Debian.gz"
 chmod 644 "$doc/changelog.Debian.gz"
 
+# Rust's zstd crate brings its own copy of the library; lintian spots it on some
+# processors only.
+mkdir -p "$stage/usr/share/lintian/overrides"
+echo 'unpakt: embedded-library *libzstd*' > "$stage/usr/share/lintian/overrides/unpakt"
+chmod 644 "$stage/usr/share/lintian/overrides/unpakt"
+
 # Shared-library dependencies; dpkg-shlibdeps wants a debian/control in the cwd.
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT

@@ -94,20 +94,11 @@ pub(crate) fn search(
     cache: &Path,
     cancel: &Cancel,
 ) -> Result<SearchResults> {
-    const POLL: Duration = Duration::from_millis(50);
     if words(query).is_empty() {
         return Err(Error::Refused("type the name of an app to search".into()));
     }
     let (query, http, cache) = (query.to_string(), http.clone(), cache.to_path_buf());
-    let asking = std::thread::spawn(move || ask_both(&words(&query), &http, &cache));
-    while !asking.is_finished() {
-        cancel.check()?;
-        std::thread::sleep(POLL);
-    }
-    cancel.check()?;
-    asking
-        .join()
-        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    cancel.run(move || ask_both(&words(&query), &http, &cache))?
 }
 
 /// Asks both sources at once. Fails when neither could be asked.

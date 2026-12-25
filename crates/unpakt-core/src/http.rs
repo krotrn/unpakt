@@ -2,6 +2,7 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::Duration;
 
 use percent_encoding::percent_decode_str;
@@ -21,8 +22,9 @@ const CATALOGUE: &str = "https://appimage.github.io/feed.json";
 /// The catalogue has about 4 MB; this only keeps a broken server from filling the memory.
 const MAX_CATALOGUE_BYTES: u64 = 64 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-/// Upper bound for one whole request, body included (the blocking client has no per-read timeout).
-const TOTAL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// How long the server may stay silent, before it answers or in the middle of
+/// a body. The blocking client applies it to each wait, not to the whole request.
+const SILENCE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Upper bound for a request that somebody is waiting for.
 const SOON_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -93,6 +95,45 @@ fn same_origin(a: &Url, b: &Url) -> bool {
     a.host_str() == b.host_str() && a.port_or_known_default() == b.port_or_known_default()
 }
 
+/// What a download consists of, in order: one `Start`, then the body.
+enum Piece {
+    Start {
+        etag: Option<String>,
+        last_modified: Option<String>,
+        length: Option<u64>,
+    },
+    Body(Vec<u8>),
+}
+
+/// Requests `url` and sends the answer to `to`, until it ends or nobody listens.
+fn send_pieces(
+    client: &Client,
+    parsed: Url,
+    url: &str,
+    to: &SyncSender<Result<Piece>>,
+) -> Result<()> {
+    let mut resp = client.get(parsed).send().map_err(|e| http_err(url, e))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(http_err(url, format!("status {status}")));
+    }
+    let start = Piece::Start {
+        etag: header(&resp, ETAG),
+        last_modified: header(&resp, LAST_MODIFIED),
+        length: resp.content_length(),
+    };
+    let mut listening = to.send(Ok(start)).is_ok();
+    let mut buf = [0u8; 64 * 1024];
+    while listening {
+        let n = resp.read(&mut buf).map_err(|e| http_err(url, e))?;
+        if n == 0 {
+            break;
+        }
+        listening = to.send(Ok(Piece::Body(buf[..n].to_vec()))).is_ok();
+    }
+    Ok(())
+}
+
 impl Http {
     /// Builds a client; no request is made. The token, if any, is sent only
     /// to the host and port of `github_api`. Cross-host redirects are
@@ -102,7 +143,7 @@ impl Http {
         let client = Client::builder()
             .user_agent(concat!("unpakt/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(TOTAL_TIMEOUT)
+            .timeout(SILENCE_TIMEOUT)
             .build()
             .map_err(|e| Error::Http(e.to_string()))?;
         Ok(Http {
@@ -134,7 +175,7 @@ impl Http {
 
     /// The JSON at `url`. A 404 answer is `Error::NotFound`.
     pub fn get_json<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T> {
-        self.get_json_within(url, TOTAL_TIMEOUT)
+        self.get_json_within(url, SILENCE_TIMEOUT)
     }
 
     /// Like `get_json`, but gives up early, for when somebody waits for the answer.
@@ -247,18 +288,23 @@ impl Http {
         cancel.check()?;
         let parsed = Url::parse(url).map_err(|e| http_err(url, e))?;
         let name = file_name_of(&parsed)?;
-        let mut resp = self
-            .client
-            .get(parsed)
-            .send()
-            .map_err(|e| http_err(url, e))?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(http_err(url, format!("status {status}")));
-        }
-        let etag = header(&resp, ETAG);
-        let last_modified = header(&resp, LAST_MODIFIED);
-        let expected = resp.content_length();
+        // A silent server blocks a read, so another thread does the reading.
+        let (pieces, incoming) = sync_channel(4);
+        let (client, address) = (self.client.clone(), url.to_string());
+        std::thread::spawn(move || {
+            if let Err(e) = send_pieces(&client, parsed, &address, &pieces) {
+                let _ = pieces.send(Err(e));
+            }
+        });
+        let next = || cancel.recv(&incoming)?.transpose();
+        let Some(Piece::Start {
+            etag,
+            last_modified,
+            length: expected,
+        }) = next()?
+        else {
+            return Err(http_err(url, "no answer"));
+        };
 
         std::fs::create_dir_all(dest_dir).at(dest_dir)?;
         // Removed on drop unless persisted, so every error path cleans up.
@@ -268,16 +314,10 @@ impl Http {
             .at(dest_dir)?;
         let mut hasher = Sha256::new();
         let mut total: u64 = 0;
-        let mut buf = [0u8; 64 * 1024];
-        loop {
-            cancel.check()?;
-            let n = resp.read(&mut buf).map_err(|e| http_err(url, e))?;
-            if n == 0 {
-                break;
-            }
-            hasher.update(&buf[..n]);
-            part.write_all(&buf[..n]).at(part.path())?;
-            total += n as u64;
+        while let Some(Piece::Body(chunk)) = next()? {
+            hasher.update(&chunk);
+            part.write_all(&chunk).at(part.path())?;
+            total += chunk.len() as u64;
             on_bytes(total, expected);
         }
         if let Some(expected) = expected

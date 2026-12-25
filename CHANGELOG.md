@@ -89,6 +89,9 @@ All notable changes to this project are documented here. The format follows
   your distribution when there is one, and the AppImage when it is as good a match
   as the tarball. A tarball that turns out to be source code (Strawberry) is
   skipped for the next best file.
+- Cancel and Ctrl-C work while a server is silent, before it answers or in the
+  middle of a download. A server that stays silent for a minute is given up,
+  instead of after 30 minutes.
 
 ### Security
 

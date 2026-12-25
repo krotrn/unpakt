@@ -165,7 +165,7 @@ impl Engine {
     ) -> Result<Option<String>> {
         let id = app.id.as_str();
         // A direct URL that could not be asked is settled by the download below.
-        let (release, _) = for_kind(app.source.kind).to_download(&app.source, &self.http)?;
+        let (release, _) = to_download(&app.source, &self.http, &self.cancel)?;
         if app.source.kind == SourceKind::Github && newer_release(app, current, &release).is_none()
         {
             return Ok(None);

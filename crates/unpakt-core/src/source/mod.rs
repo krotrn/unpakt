@@ -4,6 +4,7 @@ mod github;
 mod local;
 mod url;
 
+use crate::cancel::Cancel;
 use crate::error::{Error, Result};
 use crate::http::Http;
 use crate::model::{Release, SourceCfg, SourceKind};
@@ -52,6 +53,22 @@ pub fn resolve(input: &str) -> Result<(&'static dyn SourcePlugin, SourceCfg)> {
                 "{input} is not an existing file, a GitHub repo or an http(s) URL"
             ))
         })
+}
+
+/// Like [`SourcePlugin::latest`], given up once `cancel` is set.
+pub(crate) fn latest(cfg: &SourceCfg, http: &Http, cancel: &Cancel) -> Result<Release> {
+    let (cfg, http) = (cfg.clone(), http.clone());
+    cancel.run(move || for_kind(cfg.kind).latest(&cfg, &http))?
+}
+
+/// Like [`SourcePlugin::to_download`], given up once `cancel` is set.
+pub(crate) fn to_download(
+    cfg: &SourceCfg,
+    http: &Http,
+    cancel: &Cancel,
+) -> Result<(Release, Option<Error>)> {
+    let (cfg, http) = (cfg.clone(), http.clone());
+    cancel.run(move || for_kind(cfg.kind).to_download(&cfg, &http))?
 }
 
 pub fn for_kind(kind: SourceKind) -> &'static dyn SourcePlugin {

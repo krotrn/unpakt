@@ -84,7 +84,8 @@ show a review step in between, or drop the plan with `Engine::discard`.
    wins, then the one with the fewest words. `--pattern` filters by regex first.
    When inspection finds that the choice is source code, the next best is tried.
 3. Download (`http.rs`, `Engine::download_asset`). Streamed to a fresh `dl-*`
-   directory in the cache, checking the length and polling the cancel flag.
+   directory in the cache, checking the length. A silent server blocks a read, so requests run on their
+   own thread while the caller polls the cancel flag (`Cancel::run`, `Cancel::recv`).
 4. Format detection (`format/`). Plugins sniff the file by magic bytes, not
    extension: an AppImage (ELF with the AppImage marker and a squashfs image,
    read in-process) or a tarball (gzip, xz, zstd, bzip2 or plain). Inspection

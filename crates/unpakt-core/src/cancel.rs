@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
+use std::time::Duration;
 
 use crate::error::{Error, Result};
 
@@ -29,6 +31,37 @@ impl Cancel {
             Err(Error::Interrupted)
         } else {
             Ok(())
+        }
+    }
+
+    /// Waits for the next message, or `None` when the sender is gone, but no
+    /// longer than until the flag is set.
+    pub(crate) fn recv<T>(&self, from: &Receiver<T>) -> Result<Option<T>> {
+        const POLL: Duration = Duration::from_millis(50);
+        loop {
+            self.check()?;
+            match from.recv_timeout(POLL) {
+                Ok(message) => return Ok(Some(message)),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Ok(None),
+            }
+        }
+    }
+
+    /// Runs `work`, which cannot poll the flag itself, such as a request. Once
+    /// the flag is set it is left to end on its own.
+    pub(crate) fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T> {
+        let (done, result) = sync_channel(1);
+        let worker = std::thread::spawn(move || drop(done.send(work())));
+        match self.recv(&result)? {
+            Some(result) => Ok(result),
+            None => match worker.join() {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(()) => unreachable!("the result is sent before the thread ends"),
+            },
         }
     }
 }

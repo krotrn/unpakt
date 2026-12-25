@@ -3,6 +3,7 @@ mod common;
 use common::{Comp, E, MockForge, build_tarball};
 use unpakt_core::Error;
 use unpakt_core::Layout;
+use unpakt_core::cancel::Cancel;
 use unpakt_core::engine::{AddOpts, Engine};
 use unpakt_core::host::Host;
 use unpakt_core::http::Http;
@@ -283,4 +284,100 @@ fn engine_installs_from_mock_github() {
     let app = engine.install(plan).unwrap();
     assert_eq!(app.current, "1.2.0");
     assert_eq!(app.source.kind, SourceKind::Github);
+}
+
+/// A server that takes a request, answers with `reply` and then says nothing.
+/// Returns its address and a channel that tells when it has answered.
+fn stalling_server(reply: &'static str) -> (String, std::sync::mpsc::Receiver<()>) {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (answered, waiting) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut open = Vec::new();
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.read(&mut [0u8; 4096]);
+            let _ = stream.write_all(reply.as_bytes());
+            open.push(stream);
+            let _ = answered.send(());
+        }
+    });
+    (base, waiting)
+}
+
+/// Runs `work` with a flag that is set once the server has gone silent.
+fn cancel_when_silent(
+    waiting: std::sync::mpsc::Receiver<()>,
+    work: impl FnOnce(Cancel) -> unpakt_core::Result<()> + Send + 'static,
+) {
+    let cancel = Cancel::new();
+    let (done, result) = std::sync::mpsc::channel();
+    let flag = cancel.clone();
+    std::thread::spawn(move || done.send(work(flag)));
+    let wait = std::time::Duration::from_secs(5);
+    waiting.recv_timeout(wait).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    cancel.cancel();
+    let result = result.recv_timeout(wait).expect("cancel is ignored");
+    assert!(matches!(result, Err(Error::Interrupted)), "{result:?}");
+}
+
+#[test]
+fn a_silent_server_does_not_hold_up_cancel() {
+    const PART: &str = "HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\nstart";
+    for reply in ["", PART] {
+        let (base, waiting) = stalling_server(reply);
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().to_path_buf();
+        cancel_when_silent(waiting, move |cancel| {
+            Http::new("http://127.0.0.1:1", None)?
+                .download_cancellable(&format!("{base}/app.tar.gz"), &dest, &cancel)
+                .map(drop)
+        });
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn a_silent_release_server_does_not_hold_up_cancel() {
+    type Work = fn(&Engine) -> unpakt_core::Result<()>;
+    let inspect: Work = |engine| {
+        engine
+            .inspect("https://github.com/o/r", AddOpts::default())
+            .map(drop)
+    };
+    let check: Work = |engine| engine.check_updates(None).map(drop);
+    let root = tempfile::tempdir().unwrap();
+    let forge = MockForge::start();
+    let src = tempfile::tempdir().unwrap();
+    let tarball = build_tarball(
+        src.path(),
+        "tool-1.0.tar.gz",
+        Comp::Gz,
+        &[E::File("tool/tool", b"\x7fELF-tool", 0o755)],
+    );
+    forge.publish(
+        "1.0",
+        vec![("tool-1.0.tar.gz".into(), std::fs::read(tarball).unwrap())],
+    );
+    let open = |api: &str| {
+        Engine::new(Layout::under(root.path()), Host::detect())
+            .unwrap()
+            .with_http(Http::new(api, None).unwrap())
+    };
+    let mut engine = open(&forge.api_url());
+    let plan = engine
+        .inspect("https://github.com/o/r", AddOpts::default())
+        .unwrap();
+    engine.install(plan).unwrap();
+
+    for work in [inspect, check] {
+        let (base, waiting) = stalling_server("");
+        let mut engine = open(&base);
+        cancel_when_silent(waiting, move |cancel| {
+            engine.set_cancel(cancel);
+            work(&engine)
+        });
+    }
 }

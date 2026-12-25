@@ -41,7 +41,7 @@ use crate::progress::{Progress, ProgressFn};
 use crate::recover::{Recovered, done_journals, journals, recover};
 use crate::search::{self, SearchResults};
 use crate::select::choose;
-use crate::source::{for_kind, resolve};
+use crate::source::{latest, resolve, to_download};
 use crate::version::is_newer;
 use crate::{Layout, Txn};
 
@@ -918,7 +918,7 @@ impl Engine {
         if let Some(command) = &opts.command {
             validate_command(command)?;
         }
-        let (plugin, source) = resolve(input)?;
+        let (_, source) = resolve(input)?;
         let pattern = opts
             .pattern
             .as_deref()
@@ -928,7 +928,7 @@ impl Engine {
         if source.kind != SourceKind::LocalFile {
             self.emit(Progress::Fetching);
         }
-        let (mut release, unread_marker) = plugin.to_download(&source, &self.http)?;
+        let (mut release, unread_marker) = to_download(&source, &self.http, &self.cancel)?;
         let Fetched {
             asset,
             artifact,
@@ -1283,6 +1283,7 @@ impl Engine {
             match self.check_app_update(&app) {
                 Ok(Some(info)) => check.updates.push(info),
                 Ok(None) => {}
+                Err(e @ Error::Interrupted) => return Err(e),
                 Err(e) => check.failed.push((app.id.clone(), e)),
             }
         }
@@ -1291,7 +1292,7 @@ impl Engine {
 
     fn check_app_update(&self, app: &AppRecord) -> Result<Option<UpdateInfo>> {
         let current = self.current_version(app)?;
-        let release = for_kind(app.source.kind).latest(&app.source, &self.http)?;
+        let release = latest(&app.source, &self.http, &self.cancel)?;
         Ok(newer_release(app, &current, &release))
     }
 
@@ -1337,7 +1338,7 @@ impl Engine {
             return self.update_native(&app, &current, opts);
         }
         // A direct URL that could not be asked is settled by the download below.
-        let (release, _) = for_kind(app.source.kind).to_download(&app.source, &self.http)?;
+        let (release, _) = to_download(&app.source, &self.http, &self.cancel)?;
         let newer = newer_release(&app, &current, &release);
         if app.source.kind == SourceKind::Github && newer.is_none() {
             return Ok(None);

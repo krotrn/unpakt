@@ -200,21 +200,24 @@ pub fn choose<'a>(
         .chain(NOT_THE_APP_TOKENS)
         .filter(|word| names.iter().all(|n| n.iter().any(|t| t == word)))
         .collect();
-    let mut best: Option<((i32, bool, Reverse<usize>), &Asset)> = None;
-    for asset in assets {
-        let Some(score) = score_among(&asset.name, host, pattern, format, &shared) else {
-            continue;
-        };
+    let rank = |asset: &Asset| {
+        let score = score_among(&asset.name, host, pattern, format, &shared)?;
         let words = tokens(&asset.name.to_ascii_lowercase());
         let word_count = words
             .iter()
             .filter(|word| word.contains(|c: char| c.is_ascii_alphabetic()))
             .count();
-        let rank = (score, names_distribution(&words, host), Reverse(word_count));
-        if best.as_ref().is_none_or(|(top, _)| rank > *top) {
-            best = Some((rank, asset));
-        }
-    }
+        // Smallest is best; `min_by_key` keeps the earliest of equal ones.
+        Some((
+            Reverse(score),
+            distribution_distance(&words, host),
+            word_count,
+        ))
+    };
+    let best = assets
+        .iter()
+        .filter_map(|asset| Some((rank(asset)?, asset)))
+        .min_by_key(|(rank, _)| *rank);
     best.map(|(_, asset)| asset).ok_or_else(|| {
         let names = assets
             .iter()
@@ -228,9 +231,11 @@ pub fn choose<'a>(
     })
 }
 
-fn names_distribution(words: &[String], host: &Host) -> bool {
+/// How far from the host's own distribution the one in `words` is: 0 is the
+/// host itself, then those it is like, nearest first.
+fn distribution_distance(words: &[String], host: &Host) -> usize {
     let mut ids = host.os_id.iter().chain(&host.os_like);
-    ids.any(|id| words.contains(id))
+    ids.position(|id| words.contains(id)).unwrap_or(usize::MAX)
 }
 
 /// Splits a lowercased name on non-alphanumeric characters, rejoining `x86` `64` into `x86_64`.
@@ -583,6 +588,11 @@ mod tests {
                 "rustdesk-1.5.5-0.x86_64-suse.rpm",
             ),
             (
+                "ubuntu",
+                &["foo-debian-amd64.deb", "foo-ubuntu-amd64.deb"],
+                "foo-ubuntu-amd64.deb",
+            ),
+            (
                 "ubuntu", // Helix
                 &[
                     "helix-25.07.1-x86_64-linux.tar.xz",
@@ -592,7 +602,8 @@ mod tests {
                 "helix-25.07.1-x86_64.AppImage",
             ),
         ] {
-            let host = host_of(os_id);
+            let mut host = host_of(os_id);
+            host.os_like = vec!["debian".into()];
             let mut list = assets(names);
             for _ in 0..2 {
                 assert_eq!(choose(&list, &host, None, None).unwrap().name, wanted);

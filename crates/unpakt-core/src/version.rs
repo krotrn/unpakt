@@ -4,14 +4,19 @@ use std::cmp::Ordering;
 /// then what follows it. `None` when the tags do not tell, for example when
 /// they name commits (`build-1a2b3c4`) or only words (`stable`).
 pub fn compare(a: &str, b: &str) -> Option<Ordering> {
-    let (a, b) = (without_build_metadata(a), without_build_metadata(b));
-    if a == b {
-        return Some(Ordering::Equal);
-    }
-    let ((core_a, rest_a), (core_b, rest_b)) = (split_core(a)?, split_core(b)?);
-    match compare_dotted(core_a, core_b) {
-        Ordering::Equal => compare_rest(rest_a, rest_b),
-        decided => Some(decided),
+    let ((a, build_a), (b, build_b)) = (split_build(a), split_build(b));
+    let ordering = if a == b {
+        Ordering::Equal
+    } else {
+        let ((core_a, rest_a), (core_b, rest_b)) = (split_core(a)?, split_core(b)?);
+        match compare_dotted(core_a, core_b) {
+            Ordering::Equal => compare_rest(rest_a, rest_b)?,
+            decided => decided,
+        }
+    };
+    match (ordering, build_a, build_b) {
+        (Ordering::Equal, Some(a), Some(b)) => compare_rest(a, b),
+        _ => Some(ordering),
     }
 }
 
@@ -113,8 +118,10 @@ fn take_run(s: &[u8], numeric: bool) -> (&str, &[u8]) {
     (std::str::from_utf8(&s[..end]).unwrap_or(""), &s[end..])
 }
 
-fn without_build_metadata(tag: &str) -> &str {
-    tag.split_once('+').map_or(tag, |(head, _)| head)
+/// The tag without its build number (`+7`), and that.
+fn split_build(tag: &str) -> (&str, Option<&str>) {
+    tag.split_once('+')
+        .map_or((tag, None), |(head, build)| (head, Some(build)))
 }
 
 /// The first dotted number of `tag` and what follows it. `None` when there is
@@ -153,7 +160,7 @@ fn compare_dotted(a: &str, b: &str) -> Ordering {
 /// How a word after the version number places the release.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Rank {
-    /// `-rc1`, before the release itself.
+    /// `-rc1` or `b1`, before the release itself.
     Prerelease,
     /// The end of the tag: the release itself.
     End,
@@ -172,7 +179,9 @@ fn rank(word: Option<&str>) -> Option<Rank> {
     let letters = word
         .trim_end_matches(|c: char| c.is_ascii_digit())
         .to_ascii_lowercase();
-    if PRERELEASE.contains(&letters.as_str()) {
+    // `b1` is a beta, but a lone letter as in `1.1.1b` counts releases.
+    let short = matches!(letters.as_str(), "a" | "b" | "m") && letters.len() < word.len();
+    if short || PRERELEASE.contains(&letters.as_str()) {
         Some(Rank::Prerelease)
     } else if letters.len() <= 1 {
         Some(Rank::Revision)
@@ -251,6 +260,11 @@ mod tests {
             ("v2.0.0-beta.9", "v2.0.0-beta.10"),
             ("v2.0.0-alpha3", "v2.0.0-beta1"),
             ("1.0rc1", "1.0"),
+            ("v2.0.0-b1", "v2.0.0"),
+            ("v2.0.0-b1", "v2.0.0-rc1"),
+            ("1.0b2", "1.0"),
+            ("jdk-21.0.4+7", "jdk-21.0.4+8"), // Temurin
+            ("nightly+20240101", "nightly+20240102"),
             ("1.2.3", "1.2.3-1"), // a repackaged build
             ("1.2.3-9", "1.2.3-10"),
             ("1.1.1", "1.1.1b"),

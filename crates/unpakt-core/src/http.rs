@@ -23,7 +23,8 @@ const CATALOGUE: &str = "https://appimage.github.io/feed.json";
 const MAX_CATALOGUE_BYTES: u64 = 64 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the server may stay silent, before it answers or in the middle of
-/// a body. The blocking client applies it to each wait, not to the whole request.
+/// a body. The blocking client applies its own timeout to each wait; one set on
+/// a single request limits all of it.
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Upper bound for a request that somebody is waiting for.
 const SOON_TIMEOUT: Duration = Duration::from_secs(20);
@@ -175,31 +176,33 @@ impl Http {
 
     /// The JSON at `url`. A 404 answer is `Error::NotFound`.
     pub fn get_json<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T> {
-        self.get_json_within(url, SILENCE_TIMEOUT)
+        self.get_json_within(url, None)
     }
 
     /// Like `get_json`, but gives up early, for when somebody waits for the answer.
     pub fn get_json_soon<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T> {
-        self.get_json_within(url, SOON_TIMEOUT)
+        self.get_json_within(url, Some(SOON_TIMEOUT))
     }
 
     fn get_json_within<T: serde::de::DeserializeOwned>(
         &self,
         url: &str,
-        timeout: Duration,
+        limit: Option<Duration>,
     ) -> Result<T> {
         let parsed = Url::parse(url).map_err(|e| http_err(url, e))?;
         let mut req = self
             .client
             .get(parsed.clone())
-            .timeout(timeout)
             .header("Accept", "application/vnd.github+json");
+        if let Some(limit) = limit {
+            req = req.timeout(limit);
+        }
         if let (Some(token), Ok(api)) = (&self.token, Url::parse(&self.github_api))
             && same_origin(&parsed, &api)
         {
             req = req.header(AUTHORIZATION, bearer(token)?);
         }
-        let resp = req.send().map_err(|e| http_err(url, e))?;
+        let mut resp = req.send().map_err(|e| http_err(url, e))?;
         let status = resp.status();
         if limit_used_up(&resp) {
             return Err(Error::Http(
@@ -212,7 +215,10 @@ impl Http {
         if !status.is_success() {
             return Err(http_err(url, format!("status {status}")));
         }
-        resp.json().map_err(|e| http_err(url, e))
+        // Read bit by bit, because `Response::json` allows one wait for all of it.
+        let mut body = Vec::new();
+        resp.read_to_end(&mut body).map_err(|e| http_err(url, e))?;
+        serde_json::from_slice(&body).map_err(|e| http_err(url, e))
     }
 
     /// The app catalogue as JSON. It is asked for compressed here only: the

@@ -301,6 +301,8 @@ ask; only `--yes` lets it go on.
 - `packaging/rpm/`: `build.sh` and `unpakt.spec.in` build one `.rpm` for Fedora
   and openSUSE, on Ubuntu 24.04 like the `.deb`. It asks for libraries by
   soname, because the two name their packages differently.
+- The `.deb`, `.rpm`, AppImage and static CLI are built for x86_64 and ARM64, each
+  on a runner of that kind; the Arch package for x86_64 only.
 - `packaging/appimage/`: `build.sh` builds the AppImage with linuxdeploy and
   the GTK plugin (pinned by checksum); `AppRun` starts the GUI, or the CLI when
   invoked as `unpakt` or with `cli` as the first argument.
@@ -314,7 +316,7 @@ ask; only `--yes` lets it go on.
 - `unpakt self update` / `self uninstall` (`crates/unpakt-cli/src/selfmgmt.rs`)
   detect which of these routes installed the running binary and update or
   remove it the same way.
-- The static `x86_64-unknown-linux-musl` CLI binary is built by the `musl` CI
+- The static CLI binaries (`x86_64` and `aarch64-unknown-linux-musl`) are built by the `musl` CI
   job.
 
 Workflows in `.github/workflows`: `ci.yml` (lint, tests with coverage, Arch

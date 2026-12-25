@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- ARM64 (aarch64): the `.deb`, `.rpm`, AppImage and command-line binary, also
+  through `get.sh` and `unpakt self update`.
+
+### Fixed
+
+- On ARM64, a download that names no processor (usually an x86_64 build) is no
+  longer chosen over a package built for ARM64.
+
 ## [0.5.0] - 2026-12-25
 
 unpakt now comes as a system package for Fedora and openSUSE too. Installed apps

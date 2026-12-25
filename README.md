@@ -101,7 +101,7 @@ package for your distribution. `--format` picks one explicitly.
 
 ## Install
 
-One command for any distribution (x86_64):
+One command for any distribution, on x86_64 or ARM64:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/krotrn/unpakt/main/get.sh | sh
@@ -122,6 +122,11 @@ even without a graphical session), `--source` (build from source, see
 Or install it yourself. Every release is on the
 [releases page](https://github.com/krotrn/unpakt/releases); the commands below
 use the version in `v`, so set it to the release you want.
+
+On ARM64 (such as a Raspberry Pi with a 64-bit system; from the first release
+after 0.5.0), write `aarch64` instead of `x86_64` in the file names, and `arm64`
+instead of `amd64` for the `.deb`. The pacman repository has x86_64 packages only,
+like Arch Linux itself: on Arch Linux ARM, use the AppImage.
 
 ```sh
 v=0.5.0
@@ -257,7 +262,7 @@ receives the words you search for; the catalogue is downloaded once a day and
 searched on your machine.
 
 Add an app from a GitHub repository. Give the full repository URL; unpakt
-installs the latest release and picks the asset that fits x86_64:
+installs the latest release and picks the asset that fits your processor:
 
 ```sh
 unpakt add https://github.com/owner/repo
@@ -476,8 +481,8 @@ command.
 overwrite files it did not create. Move the file away, or pass `--force`.
 
 **`no release asset matches this host`.** The release has no AppImage,
-tarball or package for x86_64 Linux (unpakt skips other systems and architectures,
-checksums and signatures). The message lists the asset names it saw. If one of
+tarball or package for Linux on your processor (unpakt skips other systems and
+architectures, checksums and signatures). The message lists the asset names it saw. If one of
 them is right but scores lower than another, select it with `--pattern`:
 
 ```sh
@@ -610,7 +615,8 @@ then a release has no `SHA256SUMS.minisig`.
 - Some vendors ship a `.deb` that is only a launcher looking for files under
   `/usr/share` or `/opt`; use their tarball instead (see
   [Compatibility check](#compatibility-check)).
-- x86_64 only.
+- x86_64 and ARM64 only. Many apps are published for x86_64 alone, and those
+  cannot be installed on ARM64.
 
 ## License
 

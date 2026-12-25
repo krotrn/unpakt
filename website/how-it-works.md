@@ -8,9 +8,10 @@ not need to know any programming.
 1. **unpakt finds the app.** It asks GitHub for the repository's latest
    release and looks at the files attached to it.
 2. **It picks the right file.** It ignores checksums, signatures and files for
-   other systems or processors (Windows, macOS, 32-bit, ARM). Among what is
-   left it prefers an AppImage built for x86_64 Linux, then a tarball, then a
-   `.deb`, `.rpm` or pacman package (one for your own distribution first).
+   other systems (Windows, macOS) or processors (ARM on an Intel or AMD
+   computer, and the other way round). Among what is left it prefers an
+   AppImage, then a tarball, then a `.deb`, `.rpm` or pacman package (one for
+   your own distribution first).
 3. **It downloads the file** to a temporary folder in `~/.cache/unpakt`.
 4. **It looks inside, without running anything.** unpakt reads the file to find
    the app's name, version, icon, launcher information and the program to
